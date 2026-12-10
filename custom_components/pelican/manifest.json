@@ -1,0 +1,10 @@
+{
+  "domain": "pelican",
+  "name": "Pelican Wireless",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://www.pelicanwireless.com/help-center/thermostat-attributes/",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Pelican Wireless",
+        "description": "Enter your Pelican site and the API user you created for Home Assistant.",
+        "data": {
+          "site": "Site (e.g. mysite, from mysite.officeclimatecontrol.net)",
+          "username": "Username (email)",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Pelican rejected the username or password.",
+      "cannot_connect": "Could not reach Pelican, or the request failed. Check the site name.",
+      "no_thermostats": "Logged in, but no thermostats were returned for this user."
+    },
+    "abort": {
+      "already_configured": "This Pelican site is already set up."
+    }
+  }
+}
