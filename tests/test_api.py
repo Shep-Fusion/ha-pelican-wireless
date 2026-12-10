@@ -158,3 +158,34 @@ async def test_connection_error_message_hides_password(api, fake):
     with pytest.raises(PelicanError) as exc:
         await api.get_thermostats()
     assert "not-a-real-password" not in str(exc.value)
+
+
+async def test_http_error_shows_body_without_credentials(api, fake):
+    fake.status = 403
+    fake.content_type = "text/html"
+    fake.body = (
+        "<html><body><h1>Forbidden</h1><p>Access denied for user@example.com "
+        "with not-a-real-password</p></body></html>"
+    )
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    text = str(exc.value)
+    assert "HTTP 403" in text
+    assert "Forbidden" in text and "Access denied" in text
+    assert "not-a-real-password" not in text
+    assert "user@example.com" not in text
+
+
+async def test_http_error_with_xml_auth_message_raises_auth_error(api, fake):
+    fake.status = 403
+    fake.body = "<result><success>0</success><message>Invalid password</message></result>"
+    with pytest.raises(PelicanAuthError):
+        await api.get_thermostats()
+
+
+async def test_http_error_with_xml_message_shows_it(api, fake):
+    fake.status = 403
+    fake.body = "<result><success>0</success><message>API access not enabled</message></result>"
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert "API access not enabled" in str(exc.value)

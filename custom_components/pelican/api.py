@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import xml.etree.ElementTree as ET
 
 import aiohttp
@@ -30,14 +31,21 @@ class PelicanApi:
         self._username = username
         self._password = password
 
+    def _snippet(self, text: str) -> str:
+        """Short, single-line excerpt of a response body, with credentials masked."""
+        plain = " ".join(re.sub(r"<[^>]*>", " ", text).split())
+        for secret in (self._password, self._username):
+            if secret:
+                plain = plain.replace(secret, "***")
+        return plain[:200] or "(empty response)"
+
     async def _request(self, params: dict[str, str]) -> ET.Element:
         query = {"username": self._username, "password": self._password, **params}
         # Error texts never include the request URL: it carries the password.
         try:
             async with self._session.get(self._url, params=query, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                if resp.status >= 400:
-                    raise PelicanError(f"HTTP {resp.status} from {self._host}")
-                text = await resp.text()
+                status = resp.status
+                text = await resp.text(errors="replace")
         except TimeoutError as err:
             raise PelicanError(f"Timed out connecting to {self._host}") from err
         except aiohttp.ClientError as err:
@@ -46,15 +54,18 @@ class PelicanApi:
         try:
             root = ET.fromstring(text)
         except ET.ParseError as err:
-            raise PelicanError("Unexpected (non-XML) response from Pelican") from err
+            if status >= 400:
+                raise PelicanError(f"HTTP {status} from {self._host}: {self._snippet(text)}") from err
+            raise PelicanError(f"Unexpected (non-XML) response from Pelican: {self._snippet(text)}") from err
 
         success = (root.findtext("success") or "0").strip()
         message = (root.findtext("message") or "").strip()
-        if success != "1":
-            _LOGGER.debug("Pelican request %s failed: %s", params.get("request"), message)
+        if status >= 400 or success != "1":
+            _LOGGER.debug("Pelican request %s failed (HTTP %s): %s", params.get("request"), status, message)
             if any(w in message.lower() for w in ("password", "username", "login", "auth")):
                 raise PelicanAuthError(message)
-            raise PelicanError(message or "Request failed")
+            detail = message or self._snippet(text)
+            raise PelicanError(f"HTTP {status} from {self._host}: {detail}" if status >= 400 else detail)
         return root
 
     async def get_thermostats(self) -> dict[str, dict[str, str]]:
