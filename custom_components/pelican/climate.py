@@ -41,7 +41,7 @@ def _num(value: str | None) -> float | None:
 class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_target_temperature_step = 1
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL]
     _attr_fan_modes = ["auto", "on"]
@@ -74,7 +74,7 @@ class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
         return super().available and self._serial in self.coordinator.data and self._d.get("statusDisplay") != "Unreachable"
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return _num(self._d.get("temperature"))
 
     @property
@@ -100,7 +100,7 @@ class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
         return HVACAction.IDLE
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         if self.hvac_mode == HVACMode.HEAT:
             return _num(self._d.get("heatSetting"))
         if self.hvac_mode == HVACMode.COOL:
@@ -108,11 +108,11 @@ class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
         return None
 
     @property
-    def target_temperature_low(self) -> float | None:
+    def native_target_temperature_low(self) -> float | None:
         return _num(self._d.get("heatSetting")) if self.hvac_mode == HVACMode.HEAT_COOL else None
 
     @property
-    def target_temperature_high(self) -> float | None:
+    def native_target_temperature_high(self) -> float | None:
         return _num(self._d.get("coolSetting")) if self.hvac_mode == HVACMode.HEAT_COOL else None
 
     @property
