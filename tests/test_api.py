@@ -1,0 +1,145 @@
+"""Tests for the Pelican cloud API client (fake data only).
+
+A local aiohttp test server stands in for https://<site>.officeclimatecontrol.net.
+"""
+
+from __future__ import annotations
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+import pytest
+
+from custom_components.pelican.api import PelicanApi, PelicanAuthError, PelicanError
+from custom_components.pelican.const import READ_ATTRS
+
+TWO_THERMOSTATS = """<?xml version="1.0" encoding="UTF-8"?>
+<result>
+  <Thermostat>
+    <name>Front Office</name>
+    <serialNo>AAAA1111</serialNo>
+    <temperature>71</temperature>
+    <humidity>0</humidity>
+    <heatSetting>68</heatSetting>
+    <coolSetting>75</coolSetting>
+    <system>Auto</system>
+    <fan>Auto</fan>
+    <runStatus>Off</runStatus>
+  </Thermostat>
+  <Thermostat>
+    <name>Back Room</name>
+    <serialNo>BBBB2222</serialNo>
+    <temperature>66</temperature>
+    <humidity>41</humidity>
+    <heatSetting>70</heatSetting>
+    <coolSetting>78</coolSetting>
+    <system>Heat</system>
+    <fan>On</fan>
+    <runStatus>Heat-Stage1</runStatus>
+  </Thermostat>
+  <success>1</success>
+  <message></message>
+</result>
+"""
+
+SET_OK = "<result><success>1</success><message>Updated</message></result>"
+
+
+class FakePelican:
+    """Records each request's query and replies with a canned response."""
+
+    def __init__(self) -> None:
+        self.body = SET_OK
+        self.status = 200
+        self.content_type = "text/xml"
+        self.requests: list[dict[str, str]] = []
+
+    async def handler(self, request: web.Request) -> web.Response:
+        self.requests.append(dict(request.query))
+        return web.Response(text=self.body, status=self.status, content_type=self.content_type)
+
+
+@pytest.fixture
+async def fake():
+    fake = FakePelican()
+    app = web.Application()
+    app.router.add_get("/api.cgi", fake.handler)
+    server = TestServer(app)
+    await server.start_server()
+    fake.url = str(server.make_url("/api.cgi"))
+    yield fake
+    await server.close()
+
+
+@pytest.fixture
+async def api(fake):
+    async with aiohttp.ClientSession() as session:
+        client = PelicanApi(session, "testsite", "user@example.com", "not-a-real-password")
+        assert client._url == "https://testsite.officeclimatecontrol.net/api.cgi"
+        client._url = fake.url  # point at the local fake server
+        yield client
+
+
+async def test_get_thermostats_parses_multiple(api, fake):
+    fake.body = TWO_THERMOSTATS
+    result = await api.get_thermostats()
+
+    assert set(result) == {"AAAA1111", "BBBB2222"}
+    assert result["AAAA1111"]["name"] == "Front Office"
+    assert result["AAAA1111"]["system"] == "Auto"
+    assert result["BBBB2222"]["humidity"] == "41"
+    assert result["BBBB2222"]["runStatus"] == "Heat-Stage1"
+    assert result["BBBB2222"]["serialNo"] == "BBBB2222"
+
+    assert len(fake.requests) == 1
+    params = fake.requests[0]
+    assert params["request"] == "get"
+    assert params["object"] == "Thermostat"
+    assert params["value"] == ";".join(READ_ATTRS) + ";"
+    assert params["username"] == "user@example.com"
+    assert params["password"] == "not-a-real-password"
+
+
+async def test_set_attributes_request(api, fake):
+    await api.set_attributes("AAAA1111", {"system": "Cool", "coolSetting": 74})
+
+    assert len(fake.requests) == 1
+    params = fake.requests[0]
+    assert params["request"] == "set"
+    assert params["object"] == "Thermostat"
+    assert params["selection"] == "serialNo:AAAA1111;"
+    assert params["value"] == "system:Cool;coolSetting:74;"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Invalid username or password", "Login failed", "Authentication required"],
+)
+async def test_auth_failure_raises_auth_error(api, fake, message):
+    fake.body = f"<result><success>0</success><message>{message}</message></result>"
+    with pytest.raises(PelicanAuthError):
+        await api.get_thermostats()
+
+
+async def test_other_failure_raises_pelican_error(api, fake):
+    fake.body = "<result><success>0</success><message>Unknown object</message></result>"
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert not isinstance(exc.value, PelicanAuthError)
+    assert "Unknown object" in str(exc.value)
+
+
+async def test_non_xml_raises_pelican_error(api, fake):
+    fake.body = "<html><body>Service unavailable"
+    fake.content_type = "text/html"
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert not isinstance(exc.value, PelicanAuthError)
+
+
+async def test_http_error_raises_pelican_error(api, fake):
+    fake.status = 500
+    fake.body = "Internal Server Error"
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert not isinstance(exc.value, PelicanAuthError)
