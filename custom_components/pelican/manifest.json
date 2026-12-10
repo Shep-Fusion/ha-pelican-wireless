@@ -1,10 +1,11 @@
 {
   "domain": "pelican",
   "name": "Pelican Wireless",
-  "codeowners": [],
+  "codeowners": ["@Shep-Fusion"],
   "config_flow": true,
-  "documentation": "https://www.pelicanwireless.com/help-center/thermostat-attributes/",
+  "documentation": "https://github.com/Shep-Fusion/ha-pelican-wireless",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/Shep-Fusion/ha-pelican-wireless/issues",
   "requirements": [],
   "version": "0.1.0"
 }
