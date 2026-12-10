@@ -143,3 +143,18 @@ async def test_http_error_raises_pelican_error(api, fake):
     with pytest.raises(PelicanError) as exc:
         await api.get_thermostats()
     assert not isinstance(exc.value, PelicanAuthError)
+
+
+async def test_http_error_message_hides_password(api, fake):
+    fake.status = 503
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert "503" in str(exc.value)
+    assert "not-a-real-password" not in str(exc.value)
+
+
+async def test_connection_error_message_hides_password(api, fake):
+    api._url = "http://127.0.0.1:1/api.cgi"  # nothing listens on port 1
+    with pytest.raises(PelicanError) as exc:
+        await api.get_thermostats()
+    assert "not-a-real-password" not in str(exc.value)

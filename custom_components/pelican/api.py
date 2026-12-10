@@ -25,18 +25,23 @@ class PelicanApi:
 
     def __init__(self, session: aiohttp.ClientSession, site: str, username: str, password: str) -> None:
         self._session = session
-        self._url = f"https://{site}.officeclimatecontrol.net/api.cgi"
+        self._host = f"{site}.officeclimatecontrol.net"
+        self._url = f"https://{self._host}/api.cgi"
         self._username = username
         self._password = password
 
     async def _request(self, params: dict[str, str]) -> ET.Element:
         query = {"username": self._username, "password": self._password, **params}
+        # Error texts never include the request URL: it carries the password.
         try:
             async with self._session.get(self._url, params=query, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                resp.raise_for_status()
+                if resp.status >= 400:
+                    raise PelicanError(f"HTTP {resp.status} from {self._host}")
                 text = await resp.text()
+        except TimeoutError as err:
+            raise PelicanError(f"Timed out connecting to {self._host}") from err
         except aiohttp.ClientError as err:
-            raise PelicanError(f"Connection error: {err}") from err
+            raise PelicanError(f"Could not connect to {self._host} ({type(err).__name__})") from err
 
         try:
             root = ET.fromstring(text)
@@ -46,6 +51,7 @@ class PelicanApi:
         success = (root.findtext("success") or "0").strip()
         message = (root.findtext("message") or "").strip()
         if success != "1":
+            _LOGGER.debug("Pelican request %s failed: %s", params.get("request"), message)
             if any(w in message.lower() for w in ("password", "username", "login", "auth")):
                 raise PelicanAuthError(message)
             raise PelicanError(message or "Request failed")

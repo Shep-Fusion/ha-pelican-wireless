@@ -13,7 +13,7 @@
     },
     "error": {
       "invalid_auth": "Pelican rejected the username or password.",
-      "cannot_connect": "Could not reach Pelican, or the request failed. Check the site name.",
+      "cannot_connect": "Could not reach Pelican, or the request failed. Check the site name. Pelican said: {error}",
       "no_thermostats": "Logged in, but no thermostats were returned for this user."
     },
     "abort": {

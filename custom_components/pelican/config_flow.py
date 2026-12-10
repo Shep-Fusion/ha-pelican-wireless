@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
@@ -12,6 +13,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import CONF_SITE, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 SCHEMA = vol.Schema(
     {
@@ -36,6 +39,7 @@ class PelicanConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
+        placeholders = {"error": ""}
         if user_input is not None:
             site = _clean_site(user_input[CONF_SITE])
             await self.async_set_unique_id(site)
@@ -45,10 +49,13 @@ class PelicanConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             try:
                 tstats = await api.get_thermostats()
-            except PelicanAuthError:
+            except PelicanAuthError as err:
+                _LOGGER.warning("Pelican rejected the login for site %s: %s", site, err)
                 errors["base"] = "invalid_auth"
-            except PelicanError:
+            except PelicanError as err:
+                _LOGGER.warning("Pelican request failed for site %s: %s", site, err)
                 errors["base"] = "cannot_connect"
+                placeholders["error"] = str(err)
             else:
                 if not tstats:
                     errors["base"] = "no_thermostats"
@@ -57,4 +64,6 @@ class PelicanConfigFlow(ConfigFlow, domain=DOMAIN):
                         title=f"Pelican ({site})",
                         data={**user_input, CONF_SITE: site},
                     )
-        return self.async_show_form(step_id="user", data_schema=SCHEMA, errors=errors)
+        return self.async_show_form(
+            step_id="user", data_schema=SCHEMA, errors=errors, description_placeholders=placeholders
+        )
