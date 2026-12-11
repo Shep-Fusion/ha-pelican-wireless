@@ -94,6 +94,67 @@ class PelicanApi:
                 result[serial] = data
         return result
 
+    async def probe(self, params: dict[str, str]) -> list[str]:
+        """Diagnostics: run one GET; return short, masked lines (one per element field)."""
+        try:
+            root = await self._request({"request": "get", **params})
+        except PelicanError as err:
+            return [f"REFUSED: {err}"]
+        items = [c for c in root if c.tag not in ("success", "message")]
+        message = (root.findtext("message") or "").strip()
+        lines = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
+        for i, item in enumerate(items[:3], 1):
+            empty = []
+            for c in item:
+                value = _flatten(c)
+                if value:
+                    lines.append(f"#{i} <{item.tag}> {c.tag} = {value}"[:600])
+                else:
+                    empty.append(c.tag)
+            if empty:
+                lines.append(f"#{i} <{item.tag}> empty: {', '.join(empty)}"[:600])
+        return [self._mask(line) for line in lines]
+
+    async def remote_history(self, params: dict[str, str]) -> list[str]:
+        """Diagnostics: per run status, how each remote device's value was distributed (one line per device)."""
+        try:
+            root = await self._request({"request": "get", **params})
+        except PelicanError as err:
+            return [f"REFUSED: {err}"]
+        lines = []
+        for item in (c for c in root if c.tag not in ("success", "message")):
+            name = (item.findtext("name") or "?").strip()
+            stats: dict[str, dict[str, list[float]]] = {}
+            records = 0
+            for rec in item:
+                if not len(rec):
+                    continue
+                records += 1
+                run = (rec.findtext("runStatus") or "?").strip()
+                for slave in rec.iter("slaves"):
+                    kind = (slave.findtext("type") or "?").strip()
+                    try:
+                        value = float((slave.findtext("value") or "").strip())
+                    except ValueError:
+                        continue
+                    stats.setdefault(kind, {}).setdefault(run, []).append(value)
+            if not stats:
+                lines.append(self._mask(f"{name}: {records} records, no remote device values"))
+            for kind, by_run in stats.items():
+                parts = []
+                for run, vals in sorted(by_run.items()):
+                    distinct = sorted(set(vals))
+                    shown = ",".join(f"{v:g}" for v in distinct[:8]) + ("…" if len(distinct) > 8 else "")
+                    parts.append(f"{run} n={len(vals)} min={min(vals):g} max={max(vals):g} avg={sum(vals)/len(vals):.1f} [{shown}]")
+                lines.append(self._mask(f"{name} / {kind}: " + " | ".join(parts))[:900])
+        return lines or ["OK, nothing returned"]
+
+    def _mask(self, text: str) -> str:
+        for secret in (self._password, self._username):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""
         value = "".join(f"{k}:{v};" for k, v in values.items())
@@ -131,3 +192,11 @@ def _element_value(elem: ET.Element) -> Any:
     if len(set(tags)) < len(tags):  # repeated child tags: a list of entries
         return [_element_value(c) if len(c) else {c.tag: (c.text or "").strip()} for c in children]
     return {c.tag: _element_value(c) for c in children}
+
+
+def _flatten(elem: ET.Element) -> str:
+    """One-line text of an element, including nested children."""
+    if not len(elem):
+        return (elem.text or "").strip()
+    inner = ", ".join(f"{c.tag}:{_flatten(c)}" for c in elem)
+    return "{" + inner + "}"
