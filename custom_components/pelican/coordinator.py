@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
 from typing import Any
@@ -9,9 +10,11 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
+from .probes import build_probes, remote_history_probe
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +40,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     async def _discover(self) -> None:
         """Once per start: ask Pelican for its default attribute set and poll any extras too."""
         self._discovered = True
+        # Temporary diagnostics, run in the background so setup isn't delayed.
+        self.hass.async_create_background_task(self._run_probes(), "pelican_probes")
         try:
             everything = await self.api.get_thermostats(None)
         except PelicanError as err:
@@ -47,6 +52,20 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         if extra:
             _LOGGER.info("Pelican returned undocumented attributes, polling them too: %s", ", ".join(extra))
             self.attrs = self.attrs + extra
+
+    async def _run_probes(self) -> None:
+        """Round-4 diagnostics (see probes.py); each result is logged once per start."""
+        await asyncio.sleep(10)  # let the first poll finish so the thermostats are known
+        tstats = self.data or {}
+        with_remotes = [s for s, d in tstats.items() if d.get("slaves")]
+        probes = build_probes(with_remotes[0] if with_remotes else None)
+        for n, (label, params) in enumerate(probes, 1):
+            for line in await self.api.probe(params):
+                _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, line)
+        now = dt_util.now()
+        for serial in with_remotes:
+            for line in await self.api.remote_history(remote_history_probe(now, serial)):
+                _LOGGER.warning("Pelican probe remote history: %s", line)
 
     async def _refresh_controllers(self) -> None:
         """Zone controllers are optional: a refusal only disables them, never the thermostats."""

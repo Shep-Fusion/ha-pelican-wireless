@@ -239,3 +239,27 @@ async def test_get_zone_controllers(api, fake):
     assert data["runStatus"] == "Heat-Stage1"
     assert [z["serialNo"] for z in data["zones"]] == ["AAAA1111", "BBBB2222"]
     assert data["slaves"] == {"name": "T1", "type": "Supply Temperature", "value": "90.1"}
+
+
+async def test_probe_lists_fields_and_masks(api, fake):
+    fake.body = """<result><Thing><name>AC</name><y></y><note>user@example.com</note></Thing><success>1</success></result>"""
+    lines = await api.probe({"object": "Thing", "value": "name;y;"})
+    text = "\n".join(lines)
+    assert lines[0] == "OK, 1 element(s)" and "#1 <Thing> name = AC" in text and "empty: y" in text
+    assert "user@example.com" not in text
+    fake.body = "<result><success>0</success><message>Unknown object type: Nope</message></result>"
+    assert (await api.probe({"object": "Nope"}))[0].startswith("REFUSED: Unknown object type")
+
+
+async def test_remote_history_groups_by_run_status(api, fake):
+    fake.body = """<result><ThermostatHistory><name>Front Office</name>
+      <History><timestamp>2026-12-10T08:00</timestamp><runStatus>Heat-Stage2</runStatus>
+        <slaves><name>r1</name><type>Damper Offset</type><value>4</value></slaves>
+        <slaves><name>Supply</name><type>Supply Temperature</type><value>95.5</value></slaves></History>
+      <History><timestamp>2026-12-10T09:00</timestamp><runStatus>Off</runStatus>
+        <slaves><name>r1</name><type>Damper Offset</type><value>0</value></slaves></History>
+    </ThermostatHistory><success>1</success></result>"""
+    lines = await api.remote_history({"object": "ThermostatHistory"})
+    assert lines[0] == "Front Office / Damper Offset: Heat-Stage2 n=1 min=4 max=4 avg=4.0 [4] | Off n=1 min=0 max=0 avg=0.0 [0]"
+    assert lines[1].startswith("Front Office / Supply Temperature: Heat-Stage2 n=1 min=95.5")
+
