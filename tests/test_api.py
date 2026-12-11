@@ -251,3 +251,35 @@ async def test_get_devices(api, fake):
     assert fake.requests[0]["object"] == "Device" and "uptime;" in fake.requests[0]["value"]
     assert set(devices) == {"AAAA1111", "GW1"} and devices["AAAA1111"]["uptime"] == "+P9W2D13H42M0S"
 
+
+
+SCHEDULE = """<result>
+<ThermostatSchedule><serialNo>AAAA1111</serialNo><dayOfWeek>Monday</dayOfWeek><setTime>1</setTime><startTime>08:29</startTime><system>Auto</system></ThermostatSchedule>
+<ThermostatSchedule><serialNo>AAAA1111</serialNo><dayOfWeek>Monday</dayOfWeek><setTime>2</setTime><startTime>17:00</startTime><system>Off</system></ThermostatSchedule>
+<success>1</success><message>ok</message></result>"""
+
+
+async def test_schedule_get_set_delete(api, fake):
+    fake.body = SCHEDULE
+    entries = await api.get_schedule("AAAA1111")
+    assert [e["setTime"] for e in entries] == ["1", "2"]
+    q = fake.requests[-1]
+    assert q["object"] == "ThermostatSchedule" and q["selection"] == "serialNo:AAAA1111;"
+    assert "startTime" in q["value"]
+
+    fake.body = SET_OK
+    await api.set_schedule_entry("AAAA1111", "Monday", 1, {"startTime": "07:45", "system": "Auto", "heatSetting": 68})
+    q = fake.requests[-1]
+    assert q["request"] == "set" and q["object"] == "ThermostatSchedule"
+    assert q["selection"] == "serialNo:AAAA1111;dayOfWeek:Monday;setTime:1;"
+    assert q["value"] == "startTime:07:45;system:Auto;heatSetting:68;"
+
+    await api.delete_schedule_entry("AAAA1111", "Monday", 2)
+    assert fake.requests[-1]["value"] == "delete:Yes;"
+
+
+async def test_get_raw(api, fake):
+    fake.body = SCHEDULE
+    items = await api.get_raw("ThermostatSchedule", "name:Lobby;")
+    assert len(items) == 2 and fake.requests[-1]["selection"] == "name:Lobby;"
+    assert "value" not in fake.requests[-1]

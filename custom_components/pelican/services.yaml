@@ -1,0 +1,53 @@
+get_schedule:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: pelican
+          domain: climate
+          multiple: true
+set_schedule:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: pelican
+          domain: climate
+          multiple: true
+    schedule:
+      required: true
+      example: '{"weekdays": [{"time": "07:30", "system": "Auto", "heat": 68, "cool": 76}, {"time": "17:00", "system": "Off"}]}'
+      selector:
+        object:
+    repeat:
+      selector:
+        select:
+          options:
+            - Daily
+            - Weekday
+            - Weekly
+    activate:
+      default: false
+      selector:
+        boolean:
+    dry_run:
+      default: true
+      selector:
+        boolean:
+api_get:
+  fields:
+    object:
+      required: true
+      example: ThermostatSchedule
+      selector:
+        text:
+    selection:
+      example: "name:Lobby;"
+      selector:
+        text:
+    value:
+      example: "dayOfWeek;setTime;startTime;"
+      selector:
+        text:
