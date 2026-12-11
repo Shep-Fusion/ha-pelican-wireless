@@ -189,3 +189,24 @@ async def test_http_error_with_xml_message_shows_it(api, fake):
     with pytest.raises(PelicanError) as exc:
         await api.get_thermostats()
     assert "API access not enabled" in str(exc.value)
+
+
+async def test_get_thermostats_custom_and_default_attrs(api, fake):
+    fake.body = TWO_THERMOSTATS
+    await api.get_thermostats(["name", "serialNo", "version"])
+    await api.get_thermostats(None)
+    assert fake.requests[0]["value"] == "name;serialNo;version;"
+    assert "value" not in fake.requests[1]
+
+
+async def test_nested_elements_are_parsed(api, fake):
+    fake.body = """<result><Thermostat>
+      <serialNo>AAAA1111</serialNo><frontKeypad>Off</frontKeypad>
+      <slaves><slave><name>Probe</name><temperature>64</temperature></slave>
+              <slave><name>Duct</name><temperature>55</temperature></slave></slaves>
+      <gateway><serialNo>GW1</serialNo></gateway>
+    </Thermostat><success>1</success></result>"""
+    data = (await api.get_thermostats())["AAAA1111"]
+    assert data["frontKeypad"] == "Off"
+    assert data["slaves"] == [{"name": "Probe", "temperature": "64"}, {"name": "Duct", "temperature": "55"}]
+    assert data["gateway"] == {"serialNo": "GW1"}

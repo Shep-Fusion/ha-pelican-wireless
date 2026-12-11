@@ -15,12 +15,12 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import PelicanCoordinator
-from .const import DOMAIN
+from .api import PelicanError
+from .coordinator import PelicanCoordinator
+from .entity import PelicanEntity
 
 MODE_TO_HA = {"Off": HVACMode.OFF, "Heat": HVACMode.HEAT, "Cool": HVACMode.COOL, "Auto": HVACMode.HEAT_COOL}
 HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
@@ -38,8 +38,7 @@ def _num(value: str | None) -> float | None:
         return None
 
 
-class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
-    _attr_has_entity_name = True
+class PelicanThermostat(PelicanEntity, ClimateEntity):
     _attr_name = None
     _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_target_temperature_step = 1
@@ -52,26 +51,6 @@ class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
-
-    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
-        super().__init__(coordinator)
-        self._serial = serial
-        self._attr_unique_id = f"pelican_{serial}"
-        name = self._d.get("name") or serial
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            name=name,
-            manufacturer="Pelican Wireless",
-            serial_number=serial,
-        )
-
-    @property
-    def _d(self) -> dict[str, str]:
-        return self.coordinator.data.get(self._serial, {})
-
-    @property
-    def available(self) -> bool:
-        return super().available and self._serial in self.coordinator.data and self._d.get("statusDisplay") != "Unreachable"
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -133,7 +112,10 @@ class PelicanThermostat(CoordinatorEntity[PelicanCoordinator], ClimateEntity):
         }
 
     async def _set(self, values: dict[str, Any]) -> None:
-        await self.coordinator.api.set_attributes(self._serial, values)
+        try:
+            await self.coordinator.api.set_attributes(self._serial, values)
+        except PelicanError as err:
+            raise HomeAssistantError(f"Pelican refused the change: {err}") from err
         await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
