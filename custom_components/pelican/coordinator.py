@@ -9,24 +9,13 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
+from .probes import build_probes
 
 _LOGGER = logging.getLogger(__name__)
-
-PROBE_OBJECTS = [
-    "ZoneController",
-    "ZoneControllers",
-    "Controller",
-    "ZoneControl",
-    "Zoning",
-    "RTU",
-    "Equipment",
-    "Gateway",
-    "Device",
-    "PowerOutput",
-]
 
 
 class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -47,20 +36,27 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     async def _discover(self) -> None:
         """Once per start: ask Pelican for its default attribute set and poll any extras too."""
         self._discovered = True
+        # Temporary diagnostics, run in the background so setup isn't delayed.
+        self.hass.async_create_background_task(self._run_probes(), "pelican_probes")
         try:
             everything = await self.api.get_thermostats(None)
         except PelicanError as err:
             _LOGGER.debug("Pelican attribute discovery failed: %s", err)
             return
-        # Temporary diagnostics: look for objects beyond Thermostat (e.g. the zone
-        # controller that runs the rooftop unit). Results go to the log once per start.
-        for obj in PROBE_OBJECTS:
-            _LOGGER.warning("Pelican probe object=%s: %s", obj, await self.api.probe(obj))
         keys = {k for tstat in everything.values() for k in tstat}
         extra = sorted(keys - set(self.attrs))
         if extra:
             _LOGGER.info("Pelican returned undocumented attributes, polling them too: %s", ", ".join(extra))
             self.attrs = self.attrs + extra
+
+    async def _run_probes(self) -> None:
+        """Look for the zone controller that runs the rooftop unit, and other objects.
+
+        Each result is logged once per start (see probes.py); remove once answered.
+        """
+        probes = build_probes(dt_util.now())
+        for n, (label, params) in enumerate(probes, 1):
+            _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, await self.api.probe(params))
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:

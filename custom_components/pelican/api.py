@@ -96,24 +96,28 @@ class PelicanApi:
                 result[serial] = data
         return result
 
-    async def probe(self, obj: str) -> str:
-        """Diagnostics: GET an object with no selection/value and return a short, masked summary."""
+    async def probe(self, params: dict[str, str]) -> str:
+        """Diagnostics: run one GET and return a masked, readable summary of the answer."""
         try:
-            root = await self._request({"request": "get", "object": obj})
+            root = await self._request({"request": "get", **params})
         except PelicanError as err:
-            return f"refused: {err}"
+            return f"REFUSED: {err}"
         items = [c for c in root if c.tag not in ("success", "message")]
-        parts = [f"{len(items)} element(s)"]
-        for item in items[:3]:
-            fields = "; ".join(f"{c.tag}={(c.text or '').strip()}" if not len(c) else f"{c.tag}=[...]" for c in item)
-            parts.append(f"<{item.tag}> {fields}")
-        return self._snippet_plain(" | ".join(parts), 1500)
+        message = (root.findtext("message") or "").strip()
+        parts = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
+        for item in items[:4]:
+            filled, empty = [], []
+            for c in item:
+                value = _flatten(c)
+                (filled if value else empty).append(f"{c.tag}={value}" if value else c.tag)
+            parts.append(f"<{item.tag}> " + "; ".join(filled) + (f" || empty: {', '.join(empty)}" if empty else ""))
+        return self._mask(" | ".join(parts))[:3500]
 
-    def _snippet_plain(self, text: str, limit: int) -> str:
+    def _mask(self, text: str) -> str:
         for secret in (self._password, self._username):
             if secret:
                 text = text.replace(secret, "***")
-        return text[:limit]
+        return text
 
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""
@@ -137,3 +141,11 @@ def _element_value(elem: ET.Element) -> Any:
     if len(set(tags)) < len(tags):  # repeated child tags: a list of entries
         return [_element_value(c) if len(c) else {c.tag: (c.text or "").strip()} for c in children]
     return {c.tag: _element_value(c) for c in children}
+
+
+def _flatten(elem: ET.Element) -> str:
+    """One-line text of an element, including nested children."""
+    if not len(elem):
+        return (elem.text or "").strip()
+    inner = ", ".join(f"{c.tag}:{_flatten(c)}" for c in elem)
+    return "{" + inner + "}"
