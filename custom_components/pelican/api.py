@@ -96,6 +96,25 @@ class PelicanApi:
                 result[serial] = data
         return result
 
+    async def probe(self, obj: str) -> str:
+        """Diagnostics: GET an object with no selection/value and return a short, masked summary."""
+        try:
+            root = await self._request({"request": "get", "object": obj})
+        except PelicanError as err:
+            return f"refused: {err}"
+        items = [c for c in root if c.tag not in ("success", "message")]
+        parts = [f"{len(items)} element(s)"]
+        for item in items[:3]:
+            fields = "; ".join(f"{c.tag}={(c.text or '').strip()}" if not len(c) else f"{c.tag}=[...]" for c in item)
+            parts.append(f"<{item.tag}> {fields}")
+        return self._snippet_plain(" | ".join(parts), 1500)
+
+    def _snippet_plain(self, text: str, limit: int) -> str:
+        for secret in (self._password, self._username):
+            if secret:
+                text = text.replace(secret, "***")
+        return text[:limit]
+
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""
         value = "".join(f"{k}:{v};" for k, v in values.items())

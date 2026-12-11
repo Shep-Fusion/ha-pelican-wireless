@@ -15,6 +15,19 @@ from .const import DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 
+PROBE_OBJECTS = [
+    "ZoneController",
+    "ZoneControllers",
+    "Controller",
+    "ZoneControl",
+    "Zoning",
+    "RTU",
+    "Equipment",
+    "Gateway",
+    "Device",
+    "PowerOutput",
+]
+
 
 class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Polls all thermostats on the site."""
@@ -39,6 +52,10 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         except PelicanError as err:
             _LOGGER.debug("Pelican attribute discovery failed: %s", err)
             return
+        # Temporary diagnostics: look for objects beyond Thermostat (e.g. the zone
+        # controller that runs the rooftop unit). Results go to the log once per start.
+        for obj in PROBE_OBJECTS:
+            _LOGGER.warning("Pelican probe object=%s: %s", obj, await self.api.probe(obj))
         keys = {k for tstat in everything.values() for k in tstat}
         extra = sorted(keys - set(self.attrs))
         if extra:
