@@ -81,7 +81,16 @@ class PelicanApi:
         root = await self._request(params)
         result: dict[str, dict[str, Any]] = {}
         for tstat in root.findall("Thermostat"):
-            data = {child.tag: _element_value(child) for child in tstat}
+            data: dict[str, Any] = {}
+            for child in tstat:
+                value = _element_value(child)
+                if child.tag not in data:
+                    data[child.tag] = value
+                else:  # repeated element (e.g. one <slaves> per remote device): keep them all
+                    prev = data[child.tag]
+                    data[child.tag] = (prev if isinstance(prev, list) else [prev]) + (
+                        value if isinstance(value, list) else [value]
+                    )
             serial = data.get("serialNo") or data.get("name")
             if isinstance(serial, str) and serial:
                 result[serial] = data
