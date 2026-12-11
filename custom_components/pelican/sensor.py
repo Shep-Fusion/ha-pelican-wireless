@@ -49,10 +49,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             entities.append(PelicanWaitingSensor(coordinator, serial))
         if str(d.get("co2Level", "")).strip() not in ("", "0"):
             entities.append(PelicanCo2Sensor(coordinator, serial))
-        # Per-zone supply temperatures are left out: the rooftop unit's supply sensor covers them.
         for remote in remotes(d):
-            if "temperature" not in remote["type"].lower():
+            if "temperature" in remote["type"].lower():
+                entities.append(PelicanDischargeSensor(coordinator, serial, remote["name"], remote["type"]))
+            else:
                 entities.append(PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"]))
+        if any("damper" in r["type"].lower() for r in remotes(d)):
+            entities.append(PelicanDamperStatusSensor(coordinator, serial))
     for serial, c in coordinator.controllers.items():
         entities += [
             ControllerStatusSensor(coordinator, serial),
@@ -196,6 +199,52 @@ class PelicanRemoteSensor(PelicanEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"remote_name": self._remote}
+
+
+class PelicanDischargeSensor(PelicanRemoteSensor):
+    """The zone's duct sensor (a TA1 in its terminal box): the air temperature leaving the box into the room."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str, remote: str, kind: str) -> None:
+        super().__init__(coordinator, serial, remote, kind)
+        # New key: the earlier per-zone "Supply Temperature" entities were removed in v0.3.0.
+        self._attr_unique_id = f"pelican_{serial}_discharge_air"
+        self._attr_name = "Discharge air"
+        self._attr_icon = None
+
+
+class PelicanDamperStatusSensor(PelicanEntity, SensorEntity):
+    """The damper in words, from its offset and what the zone is doing.
+
+    The offset is the damper's commanded opening: the zone's Maximum Damper Position
+    while heating or cooling, its Ventilation Damper Position on fan only, 0 when closed.
+    """
+
+    _attr_name = "Damper status"
+    _attr_icon = "mdi:valve"
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "damper_status")
+
+    @property
+    def native_value(self) -> str | None:
+        offset = remote_value(self._d, "Damper")
+        if offset is None:
+            return None
+        if offset <= 0:
+            return "Closed"
+        run = str(self._d.get("runStatus") or "").lower()
+        if run.startswith(("heat", "cool")):
+            return "Open – heating/cooling (max)"
+        if run.startswith("fan"):
+            return "Open – ventilation"
+        return "Open"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"offset": remote_value(self._d, "Damper"), "damper_type": self._d.get("damperType") or None}
 
 
 # ---------------------------------------------------------------- zone controller
