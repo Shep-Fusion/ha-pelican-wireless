@@ -96,22 +96,26 @@ class PelicanApi:
                 result[serial] = data
         return result
 
-    async def probe(self, params: dict[str, str]) -> str:
-        """Diagnostics: run one GET and return a masked, readable summary of the answer."""
+    async def probe(self, params: dict[str, str]) -> list[str]:
+        """Diagnostics: run one GET; return short, masked lines (one per element field)."""
         try:
             root = await self._request({"request": "get", **params})
         except PelicanError as err:
-            return f"REFUSED: {err}"
+            return [f"REFUSED: {err}"]
         items = [c for c in root if c.tag not in ("success", "message")]
         message = (root.findtext("message") or "").strip()
-        parts = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
-        for item in items[:4]:
-            filled, empty = [], []
+        lines = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
+        for i, item in enumerate(items[:3], 1):
+            empty = []
             for c in item:
                 value = _flatten(c)
-                (filled if value else empty).append(f"{c.tag}={value}" if value else c.tag)
-            parts.append(f"<{item.tag}> " + "; ".join(filled) + (f" || empty: {', '.join(empty)}" if empty else ""))
-        return self._mask(" | ".join(parts))[:3500]
+                if value:
+                    lines.append(f"#{i} <{item.tag}> {c.tag} = {value}"[:600])
+                else:
+                    empty.append(c.tag)
+            if empty:
+                lines.append(f"#{i} <{item.tag}> empty: {', '.join(empty)}"[:600])
+        return [self._mask(line) for line in lines]
 
     def _mask(self, text: str) -> str:
         for secret in (self._password, self._username):

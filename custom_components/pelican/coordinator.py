@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
 from typing import Any
@@ -54,9 +55,12 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
         Each result is logged once per start (see probes.py); remove once answered.
         """
-        probes = build_probes(dt_util.now())
+        await asyncio.sleep(10)  # let the first poll finish so a thermostat serial is known
+        serial = next(iter(self.data or {}), None)
+        probes = build_probes(dt_util.now(), serial)
         for n, (label, params) in enumerate(probes, 1):
-            _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, await self.api.probe(params))
+            for line in await self.api.probe(params):
+                _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, line)
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
