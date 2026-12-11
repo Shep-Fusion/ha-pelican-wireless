@@ -80,6 +80,9 @@ EXTRA_ATTRS = [
     "waitingStatus",
     "demandRequest",
     "demandControl",
+    "damperType",
+    "fanControl",
+    "reheatType",
 ]
 
 # Attributes read on every poll for each zone controller (the undocumented
