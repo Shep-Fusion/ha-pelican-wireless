@@ -94,6 +94,23 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
     def native_target_temperature_high(self) -> float | None:
         return _num(self._d.get("coolSetting")) if self.hvac_mode == HVACMode.HEAT_COOL else None
 
+    def _limit(self, attr: str, default: float) -> float:
+        value = _num(self._d.get(attr))
+        return value if value else default
+
+    @property
+    def min_temp(self) -> float:
+        """Pelican's own setpoint limits, so the controls never offer a value it would refuse."""
+        if self.hvac_mode == HVACMode.COOL:
+            return self._limit("minCoolSetting", 45)
+        return self._limit("minHeatSetting", 45)
+
+    @property
+    def max_temp(self) -> float:
+        if self.hvac_mode in (HVACMode.COOL, HVACMode.HEAT_COOL):
+            return self._limit("maxCoolSetting", 95)
+        return self._limit("maxHeatSetting", 95)
+
     @property
     def fan_mode(self) -> str | None:
         return (self._d.get("fan") or "").lower() or None
@@ -103,6 +120,8 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
         d = self._d
         return {
             "run_status": d.get("runStatus"),
+            "heat_limits": f"{d.get('minHeatSetting')}–{d.get('maxHeatSetting')}" if d.get("maxHeatSetting") else None,
+            "cool_limits": f"{d.get('minCoolSetting')}–{d.get('maxCoolSetting')}" if d.get("maxCoolSetting") else None,
             "set_by": d.get("setBy"),
             "occupancy": d.get("status"),
             "schedule": d.get("schedule"),

@@ -1,4 +1,4 @@
-"""Status and system-information sensors for Pelican thermostats."""
+"""Sensors for Pelican zones (thermostats) and zone controllers (rooftop units)."""
 
 from __future__ import annotations
 
@@ -6,17 +6,31 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONCENTRATION_PARTS_PER_MILLION, EntityCategory, UnitOfTemperature
+from homeassistant.const import (
+    CONCENTRATION_PARTS_PER_MILLION,
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
-from .entity import PelicanEntity
+from .entity import (
+    PelicanControllerEntity,
+    PelicanEntity,
+    friendly_run_status,
+    remote_value,
+    remotes,
+)
 
-# Attributes already shown by the climate, lock and status entities.
+PA_PER_INCH_WC = 249.0889
+
+# Attributes already shown by other entities, left out of the System sensor.
 _SHOWN_ELSEWHERE = {
     "name", "serialNo", "temperature", "humidity", "heatSetting", "coolSetting", "system", "fan",
-    "runStatus", "setBy", "status", "frontKeypad", "statusDisplay", "co2Level",
+    "runStatus", "setBy", "status", "frontKeypad", "statusDisplay", "co2Level", "slaves",
 }
 
 
@@ -25,30 +39,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     entities: list[SensorEntity] = []
     for serial, d in coordinator.data.items():
         entities += [
-            PelicanTextSensor(coordinator, serial, "runStatus", "Run status", "mdi:hvac"),
+            PelicanRunStatusSensor(coordinator, serial),
             PelicanTextSensor(coordinator, serial, "setBy", "Set by", "mdi:account-arrow-right"),
             PelicanTextSensor(coordinator, serial, "status", "Occupancy", "mdi:account-group"),
             PelicanSystemSensor(coordinator, serial),
         ]
+        if d.get("zoneController"):
+            entities.append(PelicanWaitingSensor(coordinator, serial))
         if str(d.get("co2Level", "")).strip() not in ("", "0"):
             entities.append(PelicanCo2Sensor(coordinator, serial))
-        for remote in _remotes(d):
-            entities.append(PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"]))
+        # Per-zone supply temperatures are left out: the rooftop unit's supply sensor covers them.
+        for remote in remotes(d):
+            if "temperature" not in remote["type"].lower():
+                entities.append(PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"]))
+    for serial, c in coordinator.controllers.items():
+        entities += [
+            ControllerStatusSensor(coordinator, serial),
+            ControllerCountSensor(coordinator, serial, "heat", "Zones calling for heat", "mdi:fire"),
+            ControllerCountSensor(coordinator, serial, "cool", "Zones calling for cooling", "mdi:snowflake"),
+            ControllerCountSensor(coordinator, serial, "waiting", "Zones waiting", "mdi:timer-sand"),
+        ]
+        for kind, name in (("Supply", "Supply air"), ("Return", "Return air"), ("Outside", "Outside air")):
+            if any(f"{kind.lower()} temperature" in r["type"].lower() for r in remotes(c)):
+                entities.append(ControllerTemperatureSensor(coordinator, serial, kind, name))
+        types = " ".join(r["type"].lower() for r in remotes(c))
+        if "supply" in types and "return" in types:
+            entities.append(ControllerDeltaSensor(coordinator, serial))
+        if "pressure" in types:
+            entities.append(ControllerPressureSensor(coordinator, serial))
+        if "economizer" in types:
+            entities.append(ControllerEconomizerSensor(coordinator, serial))
     async_add_entities(entities)
 
 
-def _remotes(d: dict[str, Any]) -> list[dict[str, str]]:
-    """Remote sensors/devices from the 'slaves' attribute: one dict, or a list of them."""
-    slaves = d.get("slaves")
-    if isinstance(slaves, dict):
-        slaves = [slaves]
-    if not isinstance(slaves, list):
-        return []
-    return [s for s in slaves if isinstance(s, dict) and s.get("name") and s.get("type")]
+# ---------------------------------------------------------------- zones
 
 
 class PelicanTextSensor(PelicanEntity, SensorEntity):
-    """A Pelican attribute shown as text, e.g. runStatus."""
+    """A Pelican attribute shown as text, e.g. setBy."""
 
     def __init__(self, coordinator: PelicanCoordinator, serial: str, attr: str, name: str, icon: str) -> None:
         super().__init__(coordinator, serial, attr.lower())
@@ -60,6 +88,44 @@ class PelicanTextSensor(PelicanEntity, SensorEntity):
     def native_value(self) -> str | None:
         value = self._d.get(self._source)
         return value if isinstance(value, str) and value else None
+
+
+class PelicanRunStatusSensor(PelicanTextSensor):
+    """What the zone is calling for, in words: 'Heating – high (stage 2)'."""
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "runStatus", "Run status", "mdi:hvac")
+
+    @property
+    def native_value(self) -> str | None:
+        return friendly_run_status(super().native_value)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"raw": self._d.get("runStatus")}
+
+
+class PelicanWaitingSensor(PelicanEntity, SensorEntity):
+    """Whether the zone controller has this zone waiting (e.g. wants cooling while the unit heats)."""
+
+    _attr_name = "Waiting"
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "waiting")
+
+    @property
+    def native_value(self) -> str | None:
+        zone = self._controller_zone
+        if not zone:
+            return None
+        waiting = zone.get("waitingStatus") or "None"
+        return "Not waiting" if waiting.lower() == "none" else waiting
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        zone = self._controller_zone
+        return {"request": zone.get("request"), "controller_run_status": zone.get("runStatus")}
 
 
 class PelicanCo2Sensor(PelicanEntity, SensorEntity):
@@ -96,12 +162,13 @@ class PelicanSystemSensor(PelicanEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         attrs = {k: v for k, v in self._d.items() if k not in _SHOWN_ELSEWHERE and v not in ("", None)}
+        attrs["remote_devices"] = [f"{r['name']}: {r['type']} = {r.get('value', '')}" for r in remotes(self._d)]
         attrs["serial_number"] = self._serial
         return attrs
 
 
 class PelicanRemoteSensor(PelicanEntity, SensorEntity):
-    """A remote sensor or device reported in 'slaves', e.g. Supply Temperature or Damper Offset."""
+    """A remote device reported in 'slaves', e.g. Damper Offset."""
 
     _attr_state_class = SensorStateClass.MEASUREMENT
 
@@ -110,15 +177,12 @@ class PelicanRemoteSensor(PelicanEntity, SensorEntity):
         self._remote = remote
         self._kind = kind
         self._attr_name = kind
-        if "temperature" in kind.lower():
-            self._attr_device_class = SensorDeviceClass.TEMPERATURE
-            self._attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
-        elif "damper" in kind.lower():
+        if "damper" in kind.lower():
             self._attr_icon = "mdi:valve"
 
     @property
     def native_value(self) -> float | None:
-        for remote in _remotes(self._d):
+        for remote in remotes(self._d):
             if remote["name"] == self._remote and remote["type"] == self._kind:
                 try:
                     return float(remote.get("value", ""))
@@ -129,3 +193,182 @@ class PelicanRemoteSensor(PelicanEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"remote_name": self._remote}
+
+
+# ---------------------------------------------------------------- zone controller
+
+
+def _calling(zone: dict[str, Any], what: str) -> bool:
+    run = str(zone.get("runStatus") or "").lower()
+    request = str(zone.get("request") or "").lower()
+    return run.startswith(what) or request.startswith(what)
+
+
+class ControllerStatusSensor(PelicanControllerEntity, SensorEntity):
+    """What the rooftop unit is doing: 'Heating – low (stage 1)', 'Fan only', 'Off'."""
+
+    _attr_name = "Status"
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "status")
+
+    @property
+    def native_value(self) -> str | None:
+        return friendly_run_status(self._c.get("runStatus"))
+
+    @property
+    def icon(self) -> str:
+        value = (self.native_value or "").lower()
+        if value.startswith("heating"):
+            return "mdi:fire"
+        if value.startswith("cooling"):
+            return "mdi:snowflake"
+        if value.startswith("fan"):
+            return "mdi:fan"
+        return "mdi:hvac-off"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        c = self._c
+        zones = self._zones
+        weights = {}
+        for d in self.coordinator.data.values():
+            if d.get("zoneController") == self._serial and d.get("weight") not in (None, ""):
+                weights[d.get("name")] = d.get("weight")
+        calling = {
+            z.get("name"): z.get("runStatus") if str(z.get("runStatus") or "Off") != "Off" else z.get("request")
+            for z in zones
+            if _calling(z, "heat") or _calling(z, "cool")
+        }
+        return {
+            "raw": c.get("runStatus"),
+            "status_display": c.get("statusDisplay") or None,
+            "description": c.get("description"),
+            "zones_served": len(zones),
+            "zones_calling": calling,
+            "economizer_enabled": c.get("economizer"),
+            "system_type": c.get("systemType"),
+            "heat_stages": c.get("heatStages"),
+            "cool_stages": c.get("coolStages"),
+            "fan_stages": c.get("fanStages"),
+            "aux_heat": c.get("auxHeat"),
+            "heat_needs_fan": c.get("heatNeedsFan"),
+            "zone_weights": weights,
+            "remote_devices": [f"{r['name']}: {r['type']} = {r.get('value', '')}" for r in remotes(c)],
+            "gateway": c.get("gateway"),
+            "install_date": c.get("installDate"),
+        }
+
+
+class ControllerCountSensor(PelicanControllerEntity, SensorEntity):
+    """How many zones are calling for heat or cooling, or waiting; their names as an attribute."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "zones"
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str, what: str, name: str, icon: str) -> None:
+        super().__init__(coordinator, serial, f"zones_{what}")
+        self._what = what
+        self._attr_name = name
+        self._attr_icon = icon
+
+    def _matching(self) -> list[dict[str, Any]]:
+        if self._what == "waiting":
+            return [z for z in self._zones if str(z.get("waitingStatus") or "None").lower() not in ("none", "")]
+        return [z for z in self._zones if _calling(z, self._what)]
+
+    @property
+    def native_value(self) -> int | None:
+        return len(self._matching()) if self._c else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        zones = self._matching()
+        attrs: dict[str, Any] = {"zones": [z.get("name") for z in zones]}
+        if self._what != "waiting":
+            attrs["stage_2"] = [z.get("name") for z in zones if str(z.get("runStatus") or "").endswith("2")]
+        else:
+            attrs["waiting_for"] = {z.get("name"): z.get("waitingStatus") for z in zones}
+        return attrs
+
+
+class ControllerTemperatureSensor(PelicanControllerEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str, kind: str, name: str) -> None:
+        super().__init__(coordinator, serial, f"{kind.lower()}_temperature")
+        self._kind = kind
+        self._attr_name = name
+
+    @property
+    def native_value(self) -> float | None:
+        return remote_value(self._c, f"{self._kind} Temperature")
+
+
+class ControllerDeltaSensor(PelicanControllerEntity, SensorEntity):
+    """Supply minus return air: positive while heating, negative while cooling; size shows how hard."""
+
+    _attr_name = "Supply-return difference"
+    _attr_icon = "mdi:thermometer-lines"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    # A difference, so no temperature device class (that would convert it as an absolute temperature).
+    _attr_native_unit_of_measurement = "°F"
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "supply_return_delta")
+
+    @property
+    def native_value(self) -> float | None:
+        supply = remote_value(self._c, "Supply")
+        ret = remote_value(self._c, "Return")
+        return None if supply is None or ret is None else round(supply - ret, 1)
+
+
+class ControllerPressureSensor(PelicanControllerEntity, SensorEntity):
+    """Duct static pressure in inches of water; Pelican reports pascals (kept as an attribute)."""
+
+    _attr_name = "Static pressure"
+    _attr_icon = "mdi:gauge"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    # No pressure device class: Home Assistant has no inches-of-water unit and would convert to psi.
+    _attr_native_unit_of_measurement = "in. w.c."
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "static_pressure")
+
+    @property
+    def native_value(self) -> float | None:
+        pa = remote_value(self._c, "Pressure")
+        return None if pa is None else round(pa / PA_PER_INCH_WC, 3)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"pascals": remote_value(self._c, "Pressure")}
+
+
+class ControllerEconomizerSensor(PelicanControllerEntity, SensorEntity):
+    """Outside-air damper, % open, from the economizer actuator signal (2 V closed, 10 V open)."""
+
+    _attr_name = "Economizer"
+    _attr_icon = "mdi:air-filter"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "economizer")
+
+    @property
+    def native_value(self) -> int | None:
+        volts = remote_value(self._c, "Economizer")
+        if volts is None:
+            return None
+        pct = (volts - ECONOMIZER_MIN_V) / (ECONOMIZER_MAX_V - ECONOMIZER_MIN_V) * 100
+        return round(min(100, max(0, pct)))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"volts": remote_value(self._c, "Economizer"), "enabled": self._c.get("economizer")}

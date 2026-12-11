@@ -1,7 +1,8 @@
-"""Shared base for Pelican entities."""
+"""Shared base classes and helpers for Pelican entities."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -10,9 +11,53 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import PelicanCoordinator
 
+_STAGE = re.compile(r"^(heat|cool)\W*stage\s*(\d)", re.IGNORECASE)
+
+
+def friendly_run_status(raw: str | None) -> str | None:
+    """'Heat-Stage2' -> 'Heating – high (stage 2)'; unknown values are passed through."""
+    if not raw:
+        return None
+    if raw.lower() in ("off", "none", "idle"):
+        return "Off"
+    if raw.lower().startswith("fan"):
+        return "Fan only (high)" if raw.endswith("2") else "Fan only"
+    if m := _STAGE.match(raw):
+        verb = "Heating" if m.group(1).lower() == "heat" else "Cooling"
+        level = {"1": "low", "2": "high"}.get(m.group(2), "")
+        return f"{verb} – {level} (stage {m.group(2)})" if level else f"{verb} (stage {m.group(2)})"
+    return raw
+
+
+def remotes(d: dict[str, Any]) -> list[dict[str, str]]:
+    """Remote sensors/devices from the 'slaves' attribute: one dict, or a list of them."""
+    slaves = d.get("slaves")
+    if isinstance(slaves, dict):
+        slaves = [slaves]
+    if not isinstance(slaves, list):
+        return []
+    return [s for s in slaves if isinstance(s, dict) and s.get("name") and s.get("type")]
+
+
+def remote_value(d: dict[str, Any], kind: str) -> float | None:
+    """Numeric value of the first remote device whose type contains `kind` (case-insensitive)."""
+    for remote in remotes(d):
+        if kind.lower() in remote["type"].lower():
+            try:
+                return float(remote.get("value", ""))
+            except ValueError:
+                return None
+    return None
+
+
+def as_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    return [value] if value else []
+
 
 class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
-    """One entity of one thermostat."""
+    """One entity of one thermostat (zone)."""
 
     _attr_has_entity_name = True
 
@@ -21,6 +66,7 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
         self._serial = serial
         self._attr_unique_id = f"pelican_{serial}" + (f"_{key}" if key else "")
         d = self._d
+        controller = d.get("zoneController")
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, serial)},
             name=d.get("name") or serial,
@@ -28,11 +74,21 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
             model=d.get("modelNo") or None,
             sw_version=d.get("version") or None,
             serial_number=serial,
+            via_device=(DOMAIN, controller) if isinstance(controller, str) and controller in coordinator.controllers else None,
         )
 
     @property
     def _d(self) -> dict[str, Any]:
         return self.coordinator.data.get(self._serial, {})
+
+    @property
+    def _controller_zone(self) -> dict[str, Any]:
+        """This zone's entry in its zone controller's zone list (request, run and waiting status)."""
+        controller = self.coordinator.controllers.get(self._d.get("zoneController") or "", {})
+        for zone in as_list(controller.get("zones")):
+            if isinstance(zone, dict) and zone.get("serialNo") == self._serial:
+                return zone
+        return {}
 
     @property
     def available(self) -> bool:
@@ -41,3 +97,39 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
             and self._serial in self.coordinator.data
             and self._d.get("statusDisplay") != "Unreachable"
         )
+
+
+def controller_device_info(serial: str, c: dict[str, Any]) -> DeviceInfo:
+    name = c.get("name") or serial
+    return DeviceInfo(
+        identifiers={(DOMAIN, serial)},
+        name=f"{name} rooftop unit" if "rooftop" not in name.lower() else name,
+        manufacturer="Pelican Wireless",
+        model="Zone Controller",
+        sw_version=c.get("version") or None,
+        serial_number=serial,
+    )
+
+
+class PelicanControllerEntity(CoordinatorEntity[PelicanCoordinator]):
+    """One entity of one zone controller (the rooftop unit it runs)."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str, key: str) -> None:
+        super().__init__(coordinator)
+        self._serial = serial
+        self._attr_unique_id = f"pelican_zc_{serial}_{key}"
+        self._attr_device_info = controller_device_info(serial, self._c)
+
+    @property
+    def _c(self) -> dict[str, Any]:
+        return self.coordinator.controllers.get(self._serial, {})
+
+    @property
+    def _zones(self) -> list[dict[str, Any]]:
+        return [z for z in as_list(self._c.get("zones")) if isinstance(z, dict)]
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self._c)

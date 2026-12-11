@@ -1,65 +1,80 @@
-"""Temporary, read-only API probes to discover what Pelican exposes beyond thermostats.
+"""Temporary, read-only API probes (round 3); results are logged once per start.
 
-Round 2. Round 1 found that the undocumented object=ZoneController answers (the
-controller that runs the rooftop unit), that thermostats report a zoneController
-attribute, and that the history/usage/site objects need an explicit value list.
-Every probe is a GET; results are logged once per start. Remove once answered.
+Round 3 checks whether thermostat occupancy changed during yesterday's working
+hours (setting vs sensor), looks for built-in API help, and tries history,
+usage and further fields for the zone controller. Every probe is a GET.
+Remove once answered.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-ZC_KNOWN = [
-    "name", "description", "serialNo", "runStatus", "statusDisplay", "economizer",
-    "systemType", "heatStages", "coolStages", "fanStages", "auxHeat", "heatNeedsFan",
-    "reversingValve", "version", "gateway", "installDate", "zones", "slaves",
+FMT = "%Y-%m-%dT%H:%M"
+
+HISTORY_FIELDS = ["status", "setBy", "runStatus", "system", "heatSetting"]
+HISTORY_VALUE = "name;timestamp;status;setBy;runStatus;system;heatSetting;temperature;"
+
+ZC_MORE = [
+    "status", "occupancy", "schedule", "setBy", "temperature", "heatSetting", "coolSetting", "system",
+    "fan", "weight", "averaging", "averageTemperature", "votes", "priority", "minRuntime", "minOffTime",
+    "stageDelay", "stageUpTime", "stageDownTime", "changeoverDelay", "maxSupplyTemp", "minSupplyTemp",
+    "staticPressureSetting", "targetPressure", "bypass", "economizerMode", "economizerSetpoint",
+    "freeCooling", "outsideAirMin", "minPosition", "mixedAirSetpoint",
 ]
 
-# Second-round guesses for the relay and analog outputs the portal shows.
-ZC_GUESSES = [
-    "relayStatus", "relayOutputs", "relayState", "outputStatus", "outputState", "analogOutputs",
-    "analogInputs", "inputs", "sensors", "fanOutput", "fanSignal", "fanSpeedOutput", "vfd",
-    "vfdOutput", "variableFanSpeed", "economizerOutput", "economizerSignal", "staticPressureSetting",
-    "targetStatic", "targetOperatingStatic", "heatStage", "coolStage", "stageStatus", "activeStage",
-    "heatDemand", "coolDemand", "zoneRequests", "lockout", "fault", "faults", "alarm", "alarms",
-    "occupancy", "schedule", "setback", "demandControl", "demandRequest", "demandAllow",
-    "minFanSpeed", "bypassController", "staticPressure", "highLimit", "minDamperPosition",
+TSTAT_MORE = [
+    "name", "damperPosition", "damperMax", "damperMin", "damperStatus", "maxDamper", "minDamper",
+    "airflow", "cfm", "maxAirflow", "minAirflow", "occupancySensor", "occupied", "occupancyStatus",
+    "motion", "vacancy", "occupiedHeatSetting", "occupiedCoolSetting", "vacantHeatSetting",
+    "vacantCoolSetting", "zonePriority", "zoneWeight", "zoneName", "zoneNumber",
 ]
-
-TSTAT_LINKS = ["name", "serialNo", "nodeName", "zoneController", "waitingStatus", "demandRequest", "demandControl"]
 
 
 def _v(attrs: list[str]) -> str:
     return ";".join(attrs) + ";"
 
 
-def build_probes(now: datetime, serial: str | None = None) -> list[tuple[str, dict[str, str]]]:
-    """(label, query params) for each probe; params never include credentials."""
-    fmt = "%Y-%m-%dT%H:%M"
-    window = f"startDateTime:{(now - timedelta(hours=1)).strftime(fmt)};endDateTime:{now.strftime(fmt)};"
-    day = f"startDateTime:{(now - timedelta(days=1)).strftime(fmt)};endDateTime:{now.strftime(fmt)};"
-    one = f"serialNo:{serial};" if serial else ""
-    probes: list[tuple[str, dict[str, str]]] = [
-        ("ZoneController, all known fields", {"object": "ZoneController", "value": _v(ZC_KNOWN)}),
-        ("ZoneController, round-2 guesses", {"object": "ZoneController", "value": _v(ZC_GUESSES)}),
-        ("Thermostat, controller links", {"object": "Thermostat", "value": _v(TSTAT_LINKS)}),
+def yesterday_window(now: datetime) -> str:
+    """06:00 to 22:00 local time yesterday, as a Pelican selection."""
+    day = (now - timedelta(days=1)).replace(second=0, microsecond=0)
+    return (
+        f"startDateTime:{day.replace(hour=6, minute=0).strftime(FMT)};"
+        f"endDateTime:{day.replace(hour=22, minute=0).strftime(FMT)};"
+    )
+
+
+def build_probes(now: datetime, zone_serial: str | None) -> list[tuple[str, dict[str, str]]]:
+    """(label, query params) for the field-by-field probes; params never include credentials."""
+    window = yesterday_window(now)
+    one = f"serialNo:{zone_serial};" if zone_serial else ""
+    return [
+        ("help: request=help", {"request": "help"}),
+        ("help: object=Help", {"object": "Help"}),
+        ("help: Thermostat value=help", {"object": "Thermostat", "selection": one, "value": "help;"}),
+        ("help: request=describe", {"request": "describe", "object": "Thermostat"}),
+        ("help: request=list", {"request": "list"}),
+        ("ZoneController, more fields", {"object": "ZoneController", "value": _v(ZC_MORE)}),
+        ("Thermostat, damper/occupancy fields", {"object": "Thermostat", "selection": one, "value": _v(TSTAT_MORE)}),
         (
-            "ThermostatHistory, 1 thermostat, last 1h",
-            {
-                "object": "ThermostatHistory",
-                "selection": one + window,
-                "value": "name;timestamp;temperature;heatSetting;coolSetting;runStatus;system;slaves;",
-            },
+            "ZoneControllerHistory, yesterday",
+            {"object": "ZoneControllerHistory", "selection": window, "value": "name;timestamp;runStatus;slaves;zones;"},
         ),
         (
-            "ThermostatUsage, 1 thermostat, last day",
+            "ThermostatUsage, 2nd-floor zone, yesterday by hour",
             {
                 "object": "ThermostatUsage",
-                "selection": one + day + "duration:day;",
-                "value": "name;timestamp;heatMinutes;coolMinutes;fanMinutes;heatStage2Minutes;CoolStage2Minutes;",
+                "selection": one + window + "duration:hour;",
+                "value": "name;timestamp;heatMinutes;coolMinutes;fanMinutes;heatStage2Minutes;coolStage2Minutes;",
             },
         ),
-        ("Site, non-identifying fields", {"object": "Site", "value": "type;timeZone;kwhCost;thermCost;OpenADRStatus;"}),
     ]
-    return probes
+
+
+def history_probe(now: datetime, serial: str) -> dict[str, str]:
+    """Yesterday's working-hours history for one thermostat."""
+    return {
+        "object": "ThermostatHistory",
+        "selection": f"serialNo:{serial};" + yesterday_window(now),
+        "value": HISTORY_VALUE,
+    }

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import aiohttp
 
-from .const import READ_ATTRS
+from .const import CONTROLLER_ATTRS, READ_ATTRS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,22 +75,20 @@ class PelicanApi:
         attrs=None leaves out the value parameter, asking Pelican for whatever
         it returns by default.
         """
-        params = {"request": "get", "object": "Thermostat"}
+        return await self._get_objects("Thermostat", attrs)
+
+    async def get_zone_controllers(self, attrs: list[str] = CONTROLLER_ATTRS) -> dict[str, dict[str, Any]]:
+        """Return {serialNo: {attr: value}} for every zone controller (rooftop unit) on the site."""
+        return await self._get_objects("ZoneController", attrs)
+
+    async def _get_objects(self, obj: str, attrs: list[str] | None) -> dict[str, dict[str, Any]]:
+        params = {"request": "get", "object": obj}
         if attrs is not None:
             params["value"] = ";".join(attrs) + ";"
         root = await self._request(params)
         result: dict[str, dict[str, Any]] = {}
-        for tstat in root.findall("Thermostat"):
-            data: dict[str, Any] = {}
-            for child in tstat:
-                value = _element_value(child)
-                if child.tag not in data:
-                    data[child.tag] = value
-                else:  # repeated element (e.g. one <slaves> per remote device): keep them all
-                    prev = data[child.tag]
-                    data[child.tag] = (prev if isinstance(prev, list) else [prev]) + (
-                        value if isinstance(value, list) else [value]
-                    )
+        for item in root.findall(obj):
+            data = _collect(item)
             serial = data.get("serialNo") or data.get("name")
             if isinstance(serial, str) and serial:
                 result[serial] = data
@@ -117,6 +115,46 @@ class PelicanApi:
                 lines.append(f"#{i} <{item.tag}> empty: {', '.join(empty)}"[:600])
         return [self._mask(line) for line in lines]
 
+    async def history_summary(self, params: dict[str, str], fields: list[str]) -> list[str]:
+        """Diagnostics: one masked line per returned object, counting values and changes of fields.
+
+        Records are split at each <timestamp>; the layout below each object is not assumed.
+        """
+        try:
+            root = await self._request({"request": "get", **params})
+        except PelicanError as err:
+            return [f"REFUSED: {err}"]
+        lines = []
+        for item in (c for c in root if c.tag not in ("success", "message")):
+            name = (item.findtext("name") or "?").strip()
+            records: list[dict[str, str]] = []
+            for leaf in item.iter():
+                if len(leaf) or leaf is item:
+                    continue
+                if leaf.tag == "timestamp" or not records:
+                    records.append({})
+                records[-1][leaf.tag] = (leaf.text or "").strip()
+            stamps = [r["timestamp"] for r in records if r.get("timestamp")]
+            parts = [f"{name}: {len(stamps)} records"]
+            if stamps:
+                parts.append(f"{stamps[0]}..{stamps[-1]}")
+            for field in fields:
+                counts: dict[str, int] = {}
+                changes = []
+                last = None
+                for r in records:
+                    if field not in r:
+                        continue
+                    v = r[field] or "(empty)"
+                    counts[v] = counts.get(v, 0) + 1
+                    if last is not None and v != last:
+                        changes.append(f"{r.get('timestamp', '?')[11:16]}->{v}")
+                    last = v
+                if counts:
+                    parts.append(f"{field} {counts}, {len(changes)} changes {' '.join(changes[:12])}")
+            lines.append(self._mask(" | ".join(parts))[:900])
+        return lines or ["OK, nothing returned"]
+
     def _mask(self, text: str) -> str:
         for secret in (self._password, self._username):
             if secret:
@@ -134,6 +172,21 @@ class PelicanApi:
                 "value": value,
             }
         )
+
+
+def _collect(item: ET.Element) -> dict[str, Any]:
+    """Fields of one object; a repeated element (e.g. one <slaves> per remote device) becomes a list."""
+    data: dict[str, Any] = {}
+    for child in item:
+        value = _element_value(child)
+        if child.tag not in data:
+            data[child.tag] = value
+        else:
+            prev = data[child.tag]
+            data[child.tag] = (prev if isinstance(prev, list) else [prev]) + (
+                value if isinstance(value, list) else [value]
+            )
+    return data
 
 
 def _element_value(elem: ET.Element) -> Any:
