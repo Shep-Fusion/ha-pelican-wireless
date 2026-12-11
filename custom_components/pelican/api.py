@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import aiohttp
 
-from .const import CONTROLLER_ATTRS, READ_ATTRS
+from .const import CONTROLLER_ATTRS, DEVICE_ATTRS, READ_ATTRS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,6 +81,10 @@ class PelicanApi:
         """Return {serialNo: {attr: value}} for every zone controller (rooftop unit) on the site."""
         return await self._get_objects("ZoneController", attrs)
 
+    async def get_devices(self) -> dict[str, dict[str, Any]]:
+        """Every device on the site (thermostats, zone controllers, repeaters, gateway): type, model, uptime."""
+        return await self._get_objects("Device", DEVICE_ATTRS)
+
     async def _get_objects(self, obj: str, attrs: list[str] | None) -> dict[str, dict[str, Any]]:
         params = {"request": "get", "object": obj}
         if attrs is not None:
@@ -93,33 +97,6 @@ class PelicanApi:
             if isinstance(serial, str) and serial:
                 result[serial] = data
         return result
-
-    async def probe(self, params: dict[str, str], max_items: int = 3) -> list[str]:
-        """Diagnostics: run one GET; return short, masked lines (one per element field)."""
-        try:
-            root = await self._request({"request": "get", **params})
-        except PelicanError as err:
-            return [f"REFUSED: {err}"]
-        items = [c for c in root if c.tag not in ("success", "message")]
-        message = (root.findtext("message") or "").strip()
-        lines = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
-        for i, item in enumerate(items[:max_items], 1):
-            empty = []
-            for c in item:
-                value = _flatten(c)
-                if value:
-                    lines.append(f"#{i} <{item.tag}> {c.tag} = {value}"[:600])
-                else:
-                    empty.append(c.tag)
-            if empty:
-                lines.append(f"#{i} <{item.tag}> empty: {', '.join(empty)}"[:600])
-        return [self._mask(line) for line in lines]
-
-    def _mask(self, text: str) -> str:
-        for secret in (self._password, self._username):
-            if secret:
-                text = text.replace(secret, "***")
-        return text
 
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""
@@ -158,11 +135,3 @@ def _element_value(elem: ET.Element) -> Any:
     if len(set(tags)) < len(tags):  # repeated child tags: a list of entries
         return [_element_value(c) if len(c) else {c.tag: (c.text or "").strip()} for c in children]
     return {c.tag: _element_value(c) for c in children}
-
-
-def _flatten(elem: ET.Element) -> str:
-    """One-line text of an element, including nested children."""
-    if not len(elem):
-        return (elem.text or "").strip()
-    inner = ", ".join(f"{c.tag}:{_flatten(c)}" for c in elem)
-    return "{" + inner + "}"
