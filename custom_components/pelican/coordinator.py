@@ -12,7 +12,16 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
-from .const import DEVICE_REFRESH_SECONDS, DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
+from .const import (
+    BOOST_INTERVAL_SECONDS,
+    BOOST_SECONDS,
+    DEVICE_REFRESH_SECONDS,
+    DOMAIN,
+    EXTRA_ATTRS,
+    READ_ATTRS,
+    SCAN_INTERVAL_SECONDS,
+    WATCHED_SETTINGS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +46,34 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
         self.devices: dict[str, dict[str, Any]] = {}
         self._devices_fetched: float | None = None
+        # Faster polling for a while after a change: monotonic time it ends, or None.
+        self._boost_until: float | None = None
+
+    def boost(self) -> None:
+        """Poll every minute for the next 30 minutes (called after any change)."""
+        if self._boost_until is None:
+            _LOGGER.debug("Pelican: change seen, polling every %ss for %s minutes", BOOST_INTERVAL_SECONDS, BOOST_SECONDS // 60)
+        self._boost_until = time.monotonic() + BOOST_SECONDS
+        self.update_interval = timedelta(seconds=BOOST_INTERVAL_SECONDS)
+
+    def _update_boost(self, new: dict[str, dict[str, Any]]) -> None:
+        """Start fast polling when a setting changed outside the schedule; end it when it runs out."""
+        old = self.data or {}
+        for serial, d in new.items():
+            before = old.get(serial)
+            if before is None or str(d.get("setBy", "")).lower() == "schedule":
+                continue
+            if any(before.get(k) != d.get(k) for k in WATCHED_SETTINGS):
+                self.boost()
+                break
+        if self._boost_until is not None and time.monotonic() >= self._boost_until:
+            _LOGGER.debug("Pelican: back to polling every %ss", SCAN_INTERVAL_SECONDS)
+            self._boost_until = None
+            self.update_interval = timedelta(seconds=SCAN_INTERVAL_SECONDS)
+
+    @property
+    def fast_polling(self) -> bool:
+        return self._boost_until is not None
 
     async def _discover(self) -> None:
         """Once per start: ask Pelican for its default attribute set and poll any extras too."""
@@ -76,6 +113,11 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 self._controller_error_logged = True
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
+        data = await self._fetch()
+        self._update_boost(data)
+        return data
+
+    async def _fetch(self) -> dict[str, dict[str, Any]]:
         try:
             if not self._discovered:
                 await self._discover()

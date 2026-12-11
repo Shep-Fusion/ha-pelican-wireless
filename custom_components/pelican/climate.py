@@ -135,6 +135,7 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
             await self.coordinator.api.set_attributes(self._serial, values)
         except PelicanError as err:
             raise HomeAssistantError(f"Pelican refused the change: {err}") from err
+        self.coordinator.boost()
         await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:

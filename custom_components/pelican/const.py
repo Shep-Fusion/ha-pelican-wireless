@@ -5,6 +5,11 @@ DOMAIN = "pelican"
 CONF_SITE = "site"  # e.g. "mysite" -> https://mysite.officeclimatecontrol.net
 
 SCAN_INTERVAL_SECONDS = 120
+# After a change (from Home Assistant, the Pelican app or a thermostat), poll faster for a while.
+BOOST_INTERVAL_SECONDS = 60
+BOOST_SECONDS = 30 * 60
+# Settings whose change (not by the schedule) starts the faster polling.
+WATCHED_SETTINGS = ("system", "heatSetting", "coolSetting", "fan", "frontKeypad")
 
 # Attributes read on every poll (Pelican "Thermostat" object).
 READ_ATTRS = [
