@@ -19,5 +19,61 @@
     "abort": {
       "already_configured": "This Pelican site is already set up."
     }
+  },
+  "services": {
+    "get_schedule": {
+      "name": "Get schedule",
+      "description": "Reads each thermostat's own recurring schedule from Pelican and returns it.",
+      "fields": {
+        "entity_id": {
+          "name": "Thermostats",
+          "description": "Pelican thermostats to read."
+        }
+      }
+    },
+    "set_schedule": {
+      "name": "Set schedule",
+      "description": "Writes set times to each thermostat's own Pelican schedule, then reads it back to check. Days not listed are left unchanged. Starts as a dry run.",
+      "fields": {
+        "entity_id": {
+          "name": "Thermostats",
+          "description": "Pelican thermostats to change."
+        },
+        "schedule": {
+          "name": "Schedule",
+          "description": "Days (Sunday-Saturday, or weekdays, weekend, daily) each with a list of set times: time (HH:MM), system (Auto, Heat, Cool, Off), heat, cool, fan, keypad."
+        },
+        "repeat": {
+          "name": "Repeat",
+          "description": "Also set the thermostat's schedule repeat (Daily, Weekday or Weekly)."
+        },
+        "activate": {
+          "name": "Use this schedule",
+          "description": "Switch the thermostat from a shared schedule to its own schedule."
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Only show what would be sent to Pelican; change nothing."
+        }
+      }
+    },
+    "api_get": {
+      "name": "Read from Pelican API",
+      "description": "Read-only request to the Pelican API, for diagnostics. Returns what Pelican sends back.",
+      "fields": {
+        "object": {
+          "name": "Object",
+          "description": "Pelican object, e.g. ThermostatSchedule."
+        },
+        "selection": {
+          "name": "Selection",
+          "description": "Which objects, e.g. name:Lobby;"
+        },
+        "value": {
+          "name": "Attributes",
+          "description": "Attributes to return, e.g. dayOfWeek;setTime;startTime;"
+        }
+      }
+    }
   }
 }

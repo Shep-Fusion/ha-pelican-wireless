@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import aiohttp
 
-from .const import CONTROLLER_ATTRS, DEVICE_ATTRS, READ_ATTRS
+from .const import CONTROLLER_ATTRS, DEVICE_ATTRS, READ_ATTRS, SCHEDULE_ATTRS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,6 +97,44 @@ class PelicanApi:
             if isinstance(serial, str) and serial:
                 result[serial] = data
         return result
+
+    async def get_raw(self, obj: str, selection: str = "", value: str = "") -> list[dict[str, Any]]:
+        """Read-only GET of any object; every returned <obj> element as a dict (for diagnostics)."""
+        params = {"request": "get", "object": obj}
+        if selection:
+            params["selection"] = selection
+        if value:
+            params["value"] = value
+        root = await self._request(params)
+        return [_collect(item) for item in root.findall(obj)]
+
+    async def get_schedule(self, serial: str) -> list[dict[str, Any]]:
+        """Every entry of one thermostat's own recurring schedule (ThermostatSchedule)."""
+        return await self.get_raw(
+            "ThermostatSchedule", f"serialNo:{serial};", ";".join(SCHEDULE_ATTRS) + ";"
+        )
+
+    async def set_schedule_entry(self, serial: str, day: str, set_time: int, values: dict[str, str | int]) -> None:
+        """Create or overwrite one set time of a thermostat's own schedule."""
+        await self._request(
+            {
+                "request": "set",
+                "object": "ThermostatSchedule",
+                "selection": f"serialNo:{serial};dayOfWeek:{day};setTime:{set_time};",
+                "value": "".join(f"{k}:{v};" for k, v in values.items()),
+            }
+        )
+
+    async def delete_schedule_entry(self, serial: str, day: str, set_time: int) -> None:
+        """Remove one set time of a thermostat's own schedule."""
+        await self._request(
+            {
+                "request": "set",
+                "object": "ThermostatSchedule",
+                "selection": f"serialNo:{serial};dayOfWeek:{day};setTime:{set_time};",
+                "value": "delete:Yes;",
+            }
+        )
 
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""

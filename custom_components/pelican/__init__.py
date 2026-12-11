@@ -12,6 +12,7 @@ from .api import PelicanApi
 from .const import CONF_SITE
 from .coordinator import PelicanCoordinator
 from .entity import controller_device_info
+from .services import async_setup_services
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.LOCK, Platform.SENSOR]
 
@@ -33,6 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         devices.async_get_or_create(config_entry_id=entry.entry_id, **controller_device_info(serial, c))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_setup_services(hass)
     return True
 
 

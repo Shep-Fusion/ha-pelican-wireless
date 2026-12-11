@@ -121,3 +121,21 @@ DEVICE_REFRESH_SECONDS = 600
 ECONOMIZER_MIN_V = 2.0
 ECONOMIZER_MAX_V = 10.0
 
+
+# ThermostatSchedule fields (one entry per set time).
+SCHEDULE_ATTRS = [
+    "name",
+    "serialNo",
+    "dayOfWeek",
+    "setTime",
+    "startTime",
+    "system",
+    "heatSetting",
+    "coolSetting",
+    "fan",
+    "keypad",
+    "optimumStart",
+    "outsideVentilation",
+]
+DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+MAX_SET_TIMES = 12
