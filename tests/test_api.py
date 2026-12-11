@@ -229,21 +229,22 @@ async def test_probe_summarises_and_masks(api, fake):
     fake.body = """<result><ZoneController><name>AC</name><serialNo>ZC1</serialNo><y></y>
       <slaves><name>T1</name><value>55</value></slaves>
       <note>user@example.com</note></ZoneController><success>1</success></result>"""
-    text = await api.probe({"object": "ZoneController", "value": "name;y;"})
+    lines = await api.probe({"object": "ZoneController", "value": "name;y;"})
     assert fake.requests[0]["object"] == "ZoneController" and fake.requests[0]["request"] == "get"
-    assert "OK, 1 element(s)" in text and "name=AC" in text and "empty: y" in text
-    assert "slaves={name:T1, value:55}" in text and "user@example.com" not in text
+    text = "\n".join(lines)
+    assert lines[0] == "OK, 1 element(s)" and "#1 <ZoneController> name = AC" in text
+    assert "empty: y" in text and "slaves = {name:T1, value:55}" in text and "user@example.com" not in text
     fake.body = "<result><success>0</success><message>Unknown object</message></result>"
-    assert (await api.probe({"object": "Nope"})).startswith("REFUSED: Unknown object")
+    assert (await api.probe({"object": "Nope"}))[0].startswith("REFUSED: Unknown object")
 
 
 def test_build_probes_shape():
     from datetime import datetime
     from custom_components.pelican.probes import build_probes
 
-    probes = build_probes(datetime(2026, 12, 11, 10, 0))
-    assert len(probes) >= 10
+    probes = build_probes(datetime(2026, 12, 11, 10, 0), "AAAA1111")
     for label, params in probes:
-        assert "object" in params and "username" not in params and "password" not in params
-    hist = dict(probes)["ThermostatHistory, last 2h"]["selection"]
-    assert hist == "startDateTime:2026-12-11T08:00;endDateTime:2026-12-11T10:00;"
+        assert "object" in params and "value" in params
+        assert "username" not in params and "password" not in params
+    hist = dict(probes)["ThermostatHistory, 1 thermostat, last 1h"]["selection"]
+    assert hist == "serialNo:AAAA1111;startDateTime:2026-12-11T09:00;endDateTime:2026-12-11T10:00;"
