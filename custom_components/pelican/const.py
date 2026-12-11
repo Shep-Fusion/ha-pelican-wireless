@@ -4,7 +4,7 @@ DOMAIN = "pelican"
 
 CONF_SITE = "site"  # e.g. "mysite" -> https://mysite.officeclimatecontrol.net
 
-SCAN_INTERVAL_SECONDS = 60
+SCAN_INTERVAL_SECONDS = 120
 
 # Attributes read on every poll (Pelican "Thermostat" object).
 READ_ATTRS = [
