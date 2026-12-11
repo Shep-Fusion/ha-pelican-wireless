@@ -38,6 +38,7 @@ class PelicanKeypadLock(PelicanEntity, LockEntity):
             await self.coordinator.api.set_attributes(self._serial, {"frontKeypad": value})
         except PelicanError as err:
             raise HomeAssistantError(f"Pelican refused the keypad change: {err}") from err
+        self.coordinator.boost()
         await self.coordinator.async_request_refresh()
 
     async def async_lock(self, **kwargs: Any) -> None:
