@@ -14,7 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
-from .probes import build_probes
+from .probes import HISTORY_FIELDS, build_probes, history_probe
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,6 +33,9 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.site = site
         self.attrs: list[str] = READ_ATTRS + EXTRA_ATTRS
         self._discovered = False
+        # Zone controllers (rooftop units), refreshed with every poll: {serialNo: {attr: value}}.
+        self.controllers: dict[str, dict[str, Any]] = {}
+        self._controller_error_logged = False
 
     async def _discover(self) -> None:
         """Once per start: ask Pelican for its default attribute set and poll any extras too."""
@@ -51,21 +54,38 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             self.attrs = self.attrs + extra
 
     async def _run_probes(self) -> None:
-        """Look for the zone controller that runs the rooftop unit, and other objects.
-
-        Each result is logged once per start (see probes.py); remove once answered.
-        """
-        await asyncio.sleep(10)  # let the first poll finish so a thermostat serial is known
-        serial = next(iter(self.data or {}), None)
-        probes = build_probes(dt_util.now(), serial)
+        """Round-3 diagnostics (see probes.py); each result is logged once per start."""
+        await asyncio.sleep(10)  # let the first poll finish so the thermostats are known
+        now = dt_util.now()
+        tstats = self.data or {}
+        zone = next((s for s, d in tstats.items() if d.get("zoneController")), next(iter(tstats), None))
+        probes = build_probes(now, zone)
         for n, (label, params) in enumerate(probes, 1):
             for line in await self.api.probe(params):
                 _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, line)
+        if zone:  # raw layout of one history reply, so the summaries below can be checked
+            for line in (await self.api.probe(history_probe(now, zone)))[:12]:
+                _LOGGER.warning("Pelican probe history layout: %s", line)
+        for serial in tstats:
+            for line in await self.api.history_summary(history_probe(now, serial), HISTORY_FIELDS):
+                _LOGGER.warning("Pelican probe occupancy yesterday: %s", line)
+
+    async def _refresh_controllers(self) -> None:
+        """Zone controllers are optional: a refusal only disables them, never the thermostats."""
+        try:
+            self.controllers = await self.api.get_zone_controllers()
+        except PelicanAuthError:
+            raise
+        except PelicanError as err:
+            if not self._controller_error_logged:
+                _LOGGER.info("Pelican zone controllers unavailable, keeping last values: %s", err)
+                self._controller_error_logged = True
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
             if not self._discovered:
                 await self._discover()
+            await self._refresh_controllers()
             try:
                 return await self.api.get_thermostats(self.attrs)
             except PelicanAuthError:

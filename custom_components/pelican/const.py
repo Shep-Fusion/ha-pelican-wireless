@@ -75,4 +75,37 @@ EXTRA_ATTRS = [
     "notificationSensitivity",
     "notificationSetpoint",
     "notificationUnreachable",
+    "zoneController",
+    "nodeName",
+    "waitingStatus",
+    "demandRequest",
+    "demandControl",
 ]
+
+# Attributes read on every poll for each zone controller (the undocumented
+# "ZoneController" object: the Pelican controller that runs a rooftop unit).
+CONTROLLER_ATTRS = [
+    "name",
+    "description",
+    "serialNo",
+    "runStatus",
+    "statusDisplay",
+    "economizer",
+    "systemType",
+    "heatStages",
+    "coolStages",
+    "fanStages",
+    "auxHeat",
+    "heatNeedsFan",
+    "reversingValve",
+    "version",
+    "gateway",
+    "installDate",
+    "zones",
+    "slaves",
+]
+
+# Economizer actuator signal range (volts) used for "% open".
+ECONOMIZER_MIN_V = 2.0
+ECONOMIZER_MAX_V = 10.0
+
