@@ -21,6 +21,7 @@ from .entity import (
     PelicanControllerEntity,
     PelicanEntity,
     friendly_run_status,
+    is_waiting,
     remote_value,
     remotes,
 )
@@ -117,10 +118,12 @@ class PelicanWaitingSensor(PelicanEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         zone = self._controller_zone
-        if not zone:
+        if not zone and not self._d.get("zoneController"):
             return None
-        waiting = zone.get("waitingStatus") or "None"
-        return "Not waiting" if waiting.lower() == "none" else waiting
+        if not is_waiting(zone, self._d.get("runStatus")):
+            return "Not waiting"
+        detail = str(zone.get("waitingStatus") or "None")
+        return "Waiting" if detail.lower() == "none" else f"Waiting ({detail})"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -199,6 +202,7 @@ class PelicanRemoteSensor(PelicanEntity, SensorEntity):
 
 
 def _calling(zone: dict[str, Any], what: str) -> bool:
+    """Zone run status or request starts with 'heat' / 'cool'."""
     run = str(zone.get("runStatus") or "").lower()
     request = str(zone.get("request") or "").lower()
     return run.startswith(what) or request.startswith(what)
@@ -274,7 +278,8 @@ class ControllerCountSensor(PelicanControllerEntity, SensorEntity):
 
     def _matching(self) -> list[dict[str, Any]]:
         if self._what == "waiting":
-            return [z for z in self._zones if str(z.get("waitingStatus") or "None").lower() not in ("none", "")]
+            runs = {s: d.get("runStatus") for s, d in self.coordinator.data.items()}
+            return [z for z in self._zones if is_waiting(z, runs.get(z.get("serialNo")))]
         return [z for z in self._zones if _calling(z, self._what)]
 
     @property
