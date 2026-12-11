@@ -225,32 +225,6 @@ async def test_repeated_elements_are_all_kept(api, fake):
     ]
 
 
-async def test_probe_summarises_and_masks(api, fake):
-    fake.body = """<result><ZoneController><name>AC</name><serialNo>ZC1</serialNo><y></y>
-      <slaves><name>T1</name><value>55</value></slaves>
-      <note>user@example.com</note></ZoneController><success>1</success></result>"""
-    lines = await api.probe({"object": "ZoneController", "value": "name;y;"})
-    assert fake.requests[0]["object"] == "ZoneController" and fake.requests[0]["request"] == "get"
-    text = "\n".join(lines)
-    assert lines[0] == "OK, 1 element(s)" and "#1 <ZoneController> name = AC" in text
-    assert "empty: y" in text and "slaves = {name:T1, value:55}" in text and "user@example.com" not in text
-    fake.body = "<result><success>0</success><message>Unknown object</message></result>"
-    assert (await api.probe({"object": "Nope"}))[0].startswith("REFUSED: Unknown object")
-
-
-def test_build_probes_shape():
-    from datetime import datetime
-    from custom_components.pelican.probes import build_probes, history_probe
-
-    now = datetime(2026, 12, 11, 10, 0)
-    for label, params in build_probes(now, "AAAA1111"):
-        assert "object" in params or "request" in params
-        assert "username" not in params and "password" not in params
-    assert history_probe(now, "AAAA1111")["selection"] == (
-        "serialNo:AAAA1111;startDateTime:2026-12-10T06:00;endDateTime:2026-12-10T22:00;"
-    )
-
-
 async def test_get_zone_controllers(api, fake):
     fake.body = """<result><ZoneController>
       <name>AC</name><serialNo>ZC1</serialNo><runStatus>Heat-Stage1</runStatus>
@@ -265,15 +239,3 @@ async def test_get_zone_controllers(api, fake):
     assert data["runStatus"] == "Heat-Stage1"
     assert [z["serialNo"] for z in data["zones"]] == ["AAAA1111", "BBBB2222"]
     assert data["slaves"] == {"name": "T1", "type": "Supply Temperature", "value": "90.1"}
-
-
-async def test_history_summary_counts_changes(api, fake):
-    fake.body = """<result><ThermostatHistory><name>Front Office</name>
-      <History><timestamp>2026-12-10T08:00</timestamp><status>Occupied</status><setBy>Schedule</setBy></History>
-      <History><timestamp>2026-12-10T09:00</timestamp><status>Vacant</status><setBy>Schedule</setBy></History>
-      <History><timestamp>2026-12-10T10:00</timestamp><status>Occupied</status><setBy>Station</setBy></History>
-    </ThermostatHistory><success>1</success></result>"""
-    (line,) = await api.history_summary({"object": "ThermostatHistory"}, ["status", "setBy"])
-    assert line.startswith("Front Office: 3 records | 2026-12-10T08:00..2026-12-10T10:00")
-    assert "status {'Occupied': 2, 'Vacant': 1}, 2 changes 09:00->Vacant 10:00->Occupied" in line
-    assert "setBy {'Schedule': 2, 'Station': 1}, 1 changes 10:00->Station" in line

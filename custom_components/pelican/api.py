@@ -94,73 +94,6 @@ class PelicanApi:
                 result[serial] = data
         return result
 
-    async def probe(self, params: dict[str, str]) -> list[str]:
-        """Diagnostics: run one GET; return short, masked lines (one per element field)."""
-        try:
-            root = await self._request({"request": "get", **params})
-        except PelicanError as err:
-            return [f"REFUSED: {err}"]
-        items = [c for c in root if c.tag not in ("success", "message")]
-        message = (root.findtext("message") or "").strip()
-        lines = [f"OK, {len(items)} element(s)" + (f", message={message}" if message else "")]
-        for i, item in enumerate(items[:3], 1):
-            empty = []
-            for c in item:
-                value = _flatten(c)
-                if value:
-                    lines.append(f"#{i} <{item.tag}> {c.tag} = {value}"[:600])
-                else:
-                    empty.append(c.tag)
-            if empty:
-                lines.append(f"#{i} <{item.tag}> empty: {', '.join(empty)}"[:600])
-        return [self._mask(line) for line in lines]
-
-    async def history_summary(self, params: dict[str, str], fields: list[str]) -> list[str]:
-        """Diagnostics: one masked line per returned object, counting values and changes of fields.
-
-        Records are split at each <timestamp>; the layout below each object is not assumed.
-        """
-        try:
-            root = await self._request({"request": "get", **params})
-        except PelicanError as err:
-            return [f"REFUSED: {err}"]
-        lines = []
-        for item in (c for c in root if c.tag not in ("success", "message")):
-            name = (item.findtext("name") or "?").strip()
-            records: list[dict[str, str]] = []
-            for leaf in item.iter():
-                if len(leaf) or leaf is item:
-                    continue
-                if leaf.tag == "timestamp" or not records:
-                    records.append({})
-                records[-1][leaf.tag] = (leaf.text or "").strip()
-            stamps = [r["timestamp"] for r in records if r.get("timestamp")]
-            parts = [f"{name}: {len(stamps)} records"]
-            if stamps:
-                parts.append(f"{stamps[0]}..{stamps[-1]}")
-            for field in fields:
-                counts: dict[str, int] = {}
-                changes = []
-                last = None
-                for r in records:
-                    if field not in r:
-                        continue
-                    v = r[field] or "(empty)"
-                    counts[v] = counts.get(v, 0) + 1
-                    if last is not None and v != last:
-                        changes.append(f"{r.get('timestamp', '?')[11:16]}->{v}")
-                    last = v
-                if counts:
-                    parts.append(f"{field} {counts}, {len(changes)} changes {' '.join(changes[:12])}")
-            lines.append(self._mask(" | ".join(parts))[:900])
-        return lines or ["OK, nothing returned"]
-
-    def _mask(self, text: str) -> str:
-        for secret in (self._password, self._username):
-            if secret:
-                text = text.replace(secret, "***")
-        return text
-
     async def set_attributes(self, serial: str, values: dict[str, str | int]) -> None:
         """Set attributes on one thermostat, selected by serial number."""
         value = "".join(f"{k}:{v};" for k, v in values.items())
@@ -198,11 +131,3 @@ def _element_value(elem: ET.Element) -> Any:
     if len(set(tags)) < len(tags):  # repeated child tags: a list of entries
         return [_element_value(c) if len(c) else {c.tag: (c.text or "").strip()} for c in children]
     return {c.tag: _element_value(c) for c in children}
-
-
-def _flatten(elem: ET.Element) -> str:
-    """One-line text of an element, including nested children."""
-    if not len(elem):
-        return (elem.text or "").strip()
-    inner = ", ".join(f"{c.tag}:{_flatten(c)}" for c in elem)
-    return "{" + inner + "}"

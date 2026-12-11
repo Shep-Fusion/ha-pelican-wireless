@@ -20,6 +20,8 @@ def friendly_run_status(raw: str | None) -> str | None:
         return None
     if raw.lower() in ("off", "none", "idle"):
         return "Off"
+    if raw.lower() == "waiting":
+        return "Waiting for the unit"
     if raw.lower().startswith("fan"):
         return "Fan only (high)" if raw.endswith("2") else "Fan only"
     if m := _STAGE.match(raw):
@@ -48,6 +50,13 @@ def remote_value(d: dict[str, Any], kind: str) -> float | None:
             except ValueError:
                 return None
     return None
+
+
+def is_waiting(zone: dict[str, Any], run_status: str | None = None) -> bool:
+    """A zone is waiting when the controller says so, or when its own run status is 'Waiting'."""
+    waiting = str(zone.get("waitingStatus") or "None").lower() not in ("none", "")
+    run = str(run_status or zone.get("runStatus") or "").lower()
+    return waiting or run == "waiting"
 
 
 def as_list(value: Any) -> list[Any]:
