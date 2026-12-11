@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import re
 from typing import Any
 
@@ -11,6 +12,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import PelicanCoordinator
 
+_DURATION = re.compile(
+    r"^\+?P(?:(?P<w>\d+)W)?(?:(?P<d>\d+)D)?(?:T?(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?$"
+)
 _STAGE = re.compile(r"^(heat|cool)\W*stage\s*(\d)", re.IGNORECASE)
 
 
@@ -29,6 +33,15 @@ def friendly_run_status(raw: str | None) -> str | None:
         level = {"1": "low", "2": "high"}.get(m.group(2), "")
         return f"{verb} – {level} (stage {m.group(2)})" if level else f"{verb} (stage {m.group(2)})"
     return raw
+
+
+def parse_uptime(value: str | None) -> timedelta | None:
+    """Pelican uptime such as '+P9W2D13H42M0S' (ISO 8601 duration with weeks) as a timedelta."""
+    m = _DURATION.match((value or "").strip())
+    if not m or not any(m.groupdict().values()):
+        return None
+    g = {k: int(v or 0) for k, v in m.groupdict().items()}
+    return timedelta(weeks=g["w"], days=g["d"], hours=g["h"], minutes=g["m"], seconds=g["s"])
 
 
 def remotes(d: dict[str, Any]) -> list[dict[str, str]]:
@@ -74,17 +87,7 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
         super().__init__(coordinator)
         self._serial = serial
         self._attr_unique_id = f"pelican_{serial}" + (f"_{key}" if key else "")
-        d = self._d
-        controller = d.get("zoneController")
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, serial)},
-            name=d.get("name") or serial,
-            manufacturer="Pelican Wireless",
-            model=d.get("modelNo") or None,
-            sw_version=d.get("version") or None,
-            serial_number=serial,
-            via_device=(DOMAIN, controller) if isinstance(controller, str) and controller in coordinator.controllers else None,
-        )
+        self._attr_device_info = thermostat_device_info(coordinator, serial)
 
     @property
     def _d(self) -> dict[str, Any]:
@@ -106,6 +109,20 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
             and self._serial in self.coordinator.data
             and self._d.get("statusDisplay") != "Unreachable"
         )
+
+
+def thermostat_device_info(coordinator: PelicanCoordinator, serial: str) -> DeviceInfo:
+    d = coordinator.data.get(serial, {})
+    controller = d.get("zoneController")
+    return DeviceInfo(
+        identifiers={(DOMAIN, serial)},
+        name=d.get("name") or serial,
+        manufacturer="Pelican Wireless",
+        model=d.get("modelNo") or None,
+        sw_version=d.get("version") or None,
+        serial_number=serial,
+        via_device=(DOMAIN, controller) if isinstance(controller, str) and controller in coordinator.controllers else None,
+    )
 
 
 def controller_device_info(serial: str, c: dict[str, Any]) -> DeviceInfo:

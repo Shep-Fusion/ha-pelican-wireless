@@ -108,6 +108,10 @@ CONTROLLER_ATTRS = [
     "slaves",
 ]
 
+# Attributes read for every device on the site (the undocumented "Device" object).
+DEVICE_ATTRS = ["name", "serialNo", "deviceType", "modelNo", "version", "gateway", "nodeName", "uptime"]
+DEVICE_REFRESH_SECONDS = 600
+
 # Economizer actuator signal range (volts) used for "% open".
 ECONOMIZER_MIN_V = 2.0
 ECONOMIZER_MAX_V = 10.0

@@ -15,16 +15,25 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
 from .entity import (
     PelicanControllerEntity,
     PelicanEntity,
+    controller_device_info,
+    thermostat_device_info,
     friendly_run_status,
     is_waiting,
+    parse_uptime,
     remote_value,
     remotes,
 )
+
+_DEVICE_TYPES = {"CXR": "Gateway", "RXR": "Wireless repeater"}
 
 PA_PER_INCH_WC = 249.0889
 
@@ -73,6 +82,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             entities.append(ControllerPressureSensor(coordinator, serial))
         if "economizer" in types:
             entities.append(ControllerEconomizerSensor(coordinator, serial))
+    for serial in coordinator.devices:
+        entities.append(PelicanLastRestartSensor(coordinator, serial))
     async_add_entities(entities)
 
 
@@ -426,3 +437,72 @@ class ControllerEconomizerSensor(PelicanControllerEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"volts": remote_value(self._c, "Economizer"), "enabled": self._c.get("economizer")}
+
+
+# ---------------------------------------------------------------- every device
+
+
+class PelicanLastRestartSensor(CoordinatorEntity[PelicanCoordinator], SensorEntity):
+    """When a device last restarted, from the uptime in Pelican's device list.
+
+    Thermostats and zone controllers get it on their own device; repeaters and the
+    gateway get a device of their own.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Last restart"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:restart"
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator)
+        self._serial = serial
+        self._attr_unique_id = f"pelican_device_{serial}_last_restart"
+        self._restart = None
+        d = coordinator.devices.get(serial, {})
+        if serial in coordinator.data:
+            self._attr_device_info = thermostat_device_info(coordinator, serial)
+        elif serial in coordinator.controllers:
+            self._attr_device_info = controller_device_info(serial, coordinator.controllers[serial])
+        else:
+            kind = _DEVICE_TYPES.get(str(d.get("deviceType")), d.get("deviceType") or "Device")
+            model = d.get("modelNo") or None
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, serial)},
+                name=d.get("name") or f"Pelican {kind.lower()}" + (f" ({model})" if model else ""),
+                manufacturer="Pelican Wireless",
+                model=model,
+                sw_version=d.get("version") or None,
+                serial_number=serial,
+            )
+
+    @property
+    def _dev(self) -> dict[str, Any]:
+        return self.coordinator.devices.get(self._serial, {})
+
+    @property
+    def native_value(self):
+        uptime = parse_uptime(self._dev.get("uptime"))
+        if uptime is None:
+            return self._restart
+        restart = (dt_util.utcnow() - uptime).replace(second=0, microsecond=0)
+        # Uptime is reported in steps, so small drifts are not a restart: keep the earlier time.
+        if self._restart is None or abs((restart - self._restart).total_seconds()) > 900:
+            self._restart = restart
+        return self._restart
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        d = self._dev
+        return {
+            "uptime": d.get("uptime"),
+            "device_type": d.get("deviceType"),
+            "model": d.get("modelNo"),
+            "firmware": d.get("version"),
+            "node_name": d.get("nodeName"),
+        }
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self._dev)

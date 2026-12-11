@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
+import time
 import logging
 from typing import Any
 
@@ -12,8 +12,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
-from .const import DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
-from .probes import build_probes
+from .const import DEVICE_REFRESH_SECONDS, DOMAIN, EXTRA_ATTRS, READ_ATTRS, SCAN_INTERVAL_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,12 +34,13 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Zone controllers (rooftop units), refreshed with every poll: {serialNo: {attr: value}}.
         self.controllers: dict[str, dict[str, Any]] = {}
         self._controller_error_logged = False
+        # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
+        self.devices: dict[str, dict[str, Any]] = {}
+        self._devices_fetched: float | None = None
 
     async def _discover(self) -> None:
         """Once per start: ask Pelican for its default attribute set and poll any extras too."""
         self._discovered = True
-        # Temporary diagnostics, run in the background so setup isn't delayed.
-        self.hass.async_create_background_task(self._run_probes(), "pelican_probes")
         try:
             everything = await self.api.get_thermostats(None)
         except PelicanError as err:
@@ -52,13 +52,17 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             _LOGGER.info("Pelican returned undocumented attributes, polling them too: %s", ", ".join(extra))
             self.attrs = self.attrs + extra
 
-    async def _run_probes(self) -> None:
-        """Round-5 diagnostics (see probes.py); each result is logged once per start."""
-        await asyncio.sleep(10)  # let the first poll finish first
-        probes = build_probes()
-        for n, (label, params) in enumerate(probes, 1):
-            for line in await self.api.probe(params, max_items=40):
-                _LOGGER.warning("Pelican probe %d/%d [%s]: %s", n, len(probes), label, line)
+    async def _refresh_devices(self) -> None:
+        """Device list (uptime changes slowly): optional, so a failure keeps the last values."""
+        if self._devices_fetched is not None and time.monotonic() - self._devices_fetched < DEVICE_REFRESH_SECONDS:
+            return
+        self._devices_fetched = time.monotonic()
+        try:
+            self.devices = await self.api.get_devices()
+        except PelicanAuthError:
+            raise
+        except PelicanError as err:
+            _LOGGER.debug("Pelican device list unavailable, keeping last values: %s", err)
 
     async def _refresh_controllers(self) -> None:
         """Zone controllers are optional: a refusal only disables them, never the thermostats."""
@@ -76,6 +80,7 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if not self._discovered:
                 await self._discover()
             await self._refresh_controllers()
+            await self._refresh_devices()
             try:
                 return await self.api.get_thermostats(self.attrs)
             except PelicanAuthError:

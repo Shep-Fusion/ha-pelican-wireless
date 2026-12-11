@@ -241,11 +241,13 @@ async def test_get_zone_controllers(api, fake):
     assert data["slaves"] == {"name": "T1", "type": "Supply Temperature", "value": "90.1"}
 
 
-async def test_probe_lists_fields_and_masks(api, fake):
-    fake.body = """<result><Thing><name>AC</name><y></y><note>user@example.com</note></Thing><success>1</success></result>"""
-    lines = await api.probe({"object": "Thing", "value": "name;y;"})
-    text = "\n".join(lines)
-    assert lines[0] == "OK, 1 element(s)" and "#1 <Thing> name = AC" in text and "empty: y" in text
-    assert "user@example.com" not in text
-    fake.body = "<result><success>0</success><message>Unknown object type: Nope</message></result>"
-    assert (await api.probe({"object": "Nope"}))[0].startswith("REFUSED: Unknown object type")
+async def test_get_devices(api, fake):
+    fake.body = """<result>
+      <Device><name>Front Office</name><serialNo>AAAA1111</serialNo><deviceType>THRM</deviceType>
+        <modelNo>TS200</modelNo><uptime>+P9W2D13H42M0S</uptime></Device>
+      <Device><name></name><serialNo>GW1</serialNo><deviceType>CXR</deviceType><modelNo>GW400</modelNo></Device>
+      <success>1</success></result>"""
+    devices = await api.get_devices()
+    assert fake.requests[0]["object"] == "Device" and "uptime;" in fake.requests[0]["value"]
+    assert set(devices) == {"AAAA1111", "GW1"} and devices["AAAA1111"]["uptime"] == "+P9W2D13H42M0S"
+
