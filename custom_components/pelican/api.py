@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 import xml.etree.ElementTree as ET
 
 import aiohttp
@@ -68,16 +69,21 @@ class PelicanApi:
             raise PelicanError(f"HTTP {status} from {self._host}: {detail}" if status >= 400 else detail)
         return root
 
-    async def get_thermostats(self) -> dict[str, dict[str, str]]:
-        """Return {serialNo: {attr: value}} for every thermostat on the site."""
-        root = await self._request(
-            {"request": "get", "object": "Thermostat", "value": ";".join(READ_ATTRS) + ";"}
-        )
-        result: dict[str, dict[str, str]] = {}
+    async def get_thermostats(self, attrs: list[str] | None = READ_ATTRS) -> dict[str, dict[str, Any]]:
+        """Return {serialNo: {attr: value}} for every thermostat on the site.
+
+        attrs=None leaves out the value parameter, asking Pelican for whatever
+        it returns by default.
+        """
+        params = {"request": "get", "object": "Thermostat"}
+        if attrs is not None:
+            params["value"] = ";".join(attrs) + ";"
+        root = await self._request(params)
+        result: dict[str, dict[str, Any]] = {}
         for tstat in root.findall("Thermostat"):
-            data = {child.tag: (child.text or "").strip() for child in tstat}
+            data = {child.tag: _element_value(child) for child in tstat}
             serial = data.get("serialNo") or data.get("name")
-            if serial:
+            if isinstance(serial, str) and serial:
                 result[serial] = data
         return result
 
@@ -92,3 +98,14 @@ class PelicanApi:
                 "value": value,
             }
         )
+
+
+def _element_value(elem: ET.Element) -> Any:
+    """Text of a leaf element; nested elements (e.g. remote sensors) as dicts/lists."""
+    children = list(elem)
+    if not children:
+        return (elem.text or "").strip()
+    tags = [c.tag for c in children]
+    if len(set(tags)) < len(tags):  # repeated child tags: a list of entries
+        return [_element_value(c) if len(c) else {c.tag: (c.text or "").strip()} for c in children]
+    return {c.tag: _element_value(c) for c in children}
