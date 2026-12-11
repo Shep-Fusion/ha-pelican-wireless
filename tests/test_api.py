@@ -210,3 +210,16 @@ async def test_nested_elements_are_parsed(api, fake):
     assert data["frontKeypad"] == "Off"
     assert data["slaves"] == [{"name": "Probe", "temperature": "64"}, {"name": "Duct", "temperature": "55"}]
     assert data["gateway"] == {"serialNo": "GW1"}
+
+
+async def test_repeated_elements_are_all_kept(api, fake):
+    fake.body = """<result><Thermostat>
+      <serialNo>AAAA1111</serialNo>
+      <slaves><name>rthrm0101</name><type>Damper Offset</type><value>4</value></slaves>
+      <slaves><name>Supply</name><type>Supply Temperature</type><value>91.2</value></slaves>
+    </Thermostat><success>1</success></result>"""
+    data = (await api.get_thermostats())["AAAA1111"]
+    assert data["slaves"] == [
+        {"name": "rthrm0101", "type": "Damper Offset", "value": "4"},
+        {"name": "Supply", "type": "Supply Temperature", "value": "91.2"},
+    ]
