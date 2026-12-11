@@ -223,3 +223,13 @@ async def test_repeated_elements_are_all_kept(api, fake):
         {"name": "rthrm0101", "type": "Damper Offset", "value": "4"},
         {"name": "Supply", "type": "Supply Temperature", "value": "91.2"},
     ]
+
+
+async def test_probe_summarises_and_masks(api, fake):
+    fake.body = """<result><ZoneController><name>AC</name><serialNo>ZC1</serialNo>
+      <note>user@example.com</note></ZoneController><success>1</success></result>"""
+    text = await api.probe("ZoneController")
+    assert fake.requests[0]["object"] == "ZoneController" and "value" not in fake.requests[0]
+    assert "1 element(s)" in text and "name=AC" in text and "user@example.com" not in text
+    fake.body = "<result><success>0</success><message>Unknown object</message></result>"
+    assert (await api.probe("Nope")).startswith("refused: Unknown object")
