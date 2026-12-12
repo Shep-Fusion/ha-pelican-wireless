@@ -25,7 +25,7 @@ Pelican can't read schedules back, so Home Assistant keeps a copy of what it las
 
 ## Override all
 
-The **Override all thermostats** device sets every thermostat on the site to the same settings for a while: choose the mode, heat and cool settings, fan, keypads (unchanged, locked or unlocked) and duration (1–24 hours or until midnight), then press **Apply to ALL thermostats**. The override is applied directly and booked as Pelican events until it ends, so schedules don't undo it. **End override** stops it early. When an override ends, thermostats in a schedule group go back to their group's settings; others keep the override settings until their own schedule's next change. Setpoints are kept within each thermostat's own limits.
+The **Override all thermostats** device sets every thermostat on the site to the same settings for a while: choose the mode, heat and cool settings, fan, keypads (unchanged, locked or unlocked) and duration (1–24 hours or until midnight), then press **Apply to ALL thermostats**. The settings are applied directly and also booked as Pelican events from a few minutes later until the end, so schedules don't undo them; Pelican ends the events itself, even if Home Assistant is down. When the override ends, each thermostat goes back to its own schedule. **End override** ends it within about two minutes. Setpoints are kept within each thermostat's own limits.
 
 ## Schedules and events
 

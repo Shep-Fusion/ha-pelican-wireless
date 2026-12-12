@@ -5,8 +5,9 @@ Pelican one-time event per thermostat from a few minutes later until the chosen 
 don't undo the override in the meantime and Pelican ends it on time by itself. Pelican events
 can't cross midnight, so a longer override is booked as two events.
 
-When an event ends (or is deleted), Pelican puts each thermostat back on its own schedule's
-current settings by itself.
+When an event ends, Pelican puts each thermostat back on its own schedule's current settings by
+itself; ending early cuts the events short, since deleting a running event leaves the
+thermostat on the event's settings.
 """
 
 from __future__ import annotations
@@ -25,13 +26,15 @@ from homeassistant.util import dt as dt_util
 
 from .api import PelicanError
 from .const import DOMAIN, OVERRIDE_DURATIONS, OVERRIDE_EVENT_PREFIX
-from .schedule import ScheduleError, fmt_time, group_settings
+from .schedule import ScheduleError, fmt_time, group_settings, parse_time
 
 _LOGGER = logging.getLogger(__name__)
 
 # Pelican ignores an event that starts within moments of being booked, so the events start a few
 # minutes later; the direct change covers the gap.
 EVENT_LEAD_MINUTES = 5
+# Ending early: today's events are cut to end this many minutes from now.
+END_LEAD_MINUTES = 2
 
 DEFAULTS = {"system": "Heat", "heat": 68, "cool": 76, "fan": "Auto", "duration": "2 hours", "keypad": "Unchanged"}
 
@@ -72,7 +75,7 @@ class OverrideManager:
         self.groups = groups
         self._store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.override")
         self.settings: dict[str, Any] = dict(DEFAULTS)
-        self.active: dict[str, Any] | None = None  # {"start", "end", "settings", "events": [ids], "errors"}
+        self.active: dict[str, Any] | None = None  # {"start", "end", "settings", "events", "errors"}
         self.last_error: str | None = None
         self.busy = False
         self._lock = asyncio.Lock()
@@ -162,13 +165,14 @@ class OverrideManager:
             self._notify()
             try:
                 if self.active:
-                    await self._delete_events(self.active.get("events", []))
+                    # The new events replace the old ones, so deleting is enough here.
+                    await self._delete_events([e["event"]["eventId"] for e in self.active.get("events", [])])
                 start = dt_util.now().replace(second=0, microsecond=0)
                 end = override_end(start, self.settings["duration"])
                 api = self.coordinator.api
                 serials = list(self.coordinator.data or {})
                 errors: dict[str, str] = {}
-                events: list[str] = []
+                events: list[dict[str, Any]] = []
                 from .groups import _clamp  # noqa: PLC0415 - shared helper
 
                 for serial in serials:
@@ -195,7 +199,7 @@ class OverrideManager:
                         }
                         try:
                             await api.set_event(serial, event)
-                            events.append(eid)
+                            events.append({"serial": serial, "event": event})
                         except PelicanError as err:
                             errors[serial] = str(err)
                 self.active = {
@@ -228,11 +232,7 @@ class OverrideManager:
                 self._end_timer = None
             active, self.active = self.active, None
             if active and cancelled:
-                # When an event ends or is deleted, Pelican puts the thermostat back on its
-                # schedule's current settings by itself. Groups are also re-applied directly, in
-                # case the override is ended before its events have started.
-                await self._delete_events(active.get("events", []))
-                await self._restore_groups()
+                await self._end_events(active.get("events", []))
             await self._save()
         self.coordinator.boost()
         await self.coordinator.async_request_refresh()
@@ -245,10 +245,29 @@ class OverrideManager:
             except PelicanError as err:
                 _LOGGER.warning("Pelican override all: couldn't delete event %s: %s", eid, err)
 
-    async def _restore_groups(self) -> None:
-        """Thermostats in a schedule group go back to their group's settings right away."""
-        try:
-            await self.groups.async_apply_current()
-        except PelicanError as err:
-            self.last_error = f"Couldn't put the groups back on their schedules: {err}"
-            _LOGGER.warning("Pelican override all: %s", self.last_error)
+    async def _end_events(self, events: list[dict[str, Any]]) -> None:
+        """End the override's events in a couple of minutes.
+
+        Pelican puts a thermostat back on its schedule when an event ends, but not when a running
+        event is deleted (the thermostat keeps the event's settings). So today's events are cut
+        short instead, and only events on later days are deleted.
+        """
+        now = dt_util.now()
+        soon = now.hour * 60 + now.minute + END_LEAD_MINUTES
+        for item in events:
+            event = dict(item["event"])
+            day = event["startDate"]
+            if day > now.date().isoformat():
+                await self._delete_events([event["eventId"]])
+                continue
+            if day < now.date().isoformat():
+                continue
+            start, end = parse_time(event["startTime"]), parse_time(event["endTime"])
+            new_end = min(max(soon, start + 1), 24 * 60 - 1)
+            if new_end >= end:
+                continue
+            event["endTime"] = fmt_time(new_end)
+            try:
+                await self.coordinator.api.set_event(item["serial"], event)
+            except PelicanError as err:
+                _LOGGER.warning("Pelican override all: couldn't end event %s: %s", event["eventId"], err)

@@ -262,18 +262,6 @@ class GroupManager:
         )
         await self.coordinator.async_request_refresh()
 
-    async def async_apply_current(self) -> None:
-        """Put every group's thermostats on their group's settings for this moment (after an override)."""
-        today = DAYS[(dt_util.now().weekday() + 1) % 7]
-        data = self.coordinator.data or {}
-        for group in self.groups:
-            days = (self.pushed.get(group["id"]) or {}).get("days")
-            if not days:
-                continue
-            settings = settings_at(days[today], _minute_now())
-            for serial in self._members(group):
-                await self.coordinator.api.set_attributes(serial, _clamp(data.get(serial, {}), settings))
-
     async def _delete_pelican_schedule(self, name: str, leftover_zones: list[str]) -> None:
         """Delete a schedule Home Assistant made, once no thermostat is left on it."""
         data = self.coordinator.data or {}
