@@ -21,6 +21,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
+from .group_entities import GroupStatusSensor
+from .override_entities import override_entities
 from .entity import (
     PelicanControllerEntity,
     PelicanEntity,
@@ -65,6 +67,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 entities.append(PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"]))
         if any("damper" in r["type"].lower() for r in remotes(d)):
             entities.append(PelicanDamperStatusSensor(coordinator, serial))
+    entities += override_entities(coordinator.override, "sensor")
+    entities += [GroupStatusSensor(coordinator.groups, g) for g in coordinator.groups.groups]
     for serial, c in coordinator.controllers.items():
         entities += [
             ControllerStatusSensor(coordinator, serial),

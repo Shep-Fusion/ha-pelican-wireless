@@ -1,0 +1,325 @@
+"""Schedule groups: Home Assistant schedule helpers pushed to Pelican shared schedules.
+
+Each group (set up under the integration's Configure button) has a name, its thermostats,
+a schedule helper and two sets of settings: occupied (inside the helper's blocks) and
+unoccupied (outside them). Home Assistant turns the helper's week into a Pelican shared
+schedule called "HA <group name>" and puts the group's thermostats on it, so Pelican runs
+the schedule itself, even when Home Assistant is down.
+
+Pelican can't read schedules back, so what was last written is kept in Home Assistant's
+storage and only the days that changed are rewritten.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+import logging
+from typing import Any, Callable
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .api import PelicanError
+from .const import (
+    CONF_FALLBACK,
+    CONF_GROUPS,
+    DAYS,
+    DOMAIN,
+    GROUP_CHECK_MINUTES,
+    PELICAN_SCHEDULE_PREFIX,
+)
+from .schedule import (
+    MAX_SET_TIMES,
+    ScheduleError,
+    describe_day,
+    group_settings,
+    set_time_value,
+    settings_at,
+    week_set_times,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+STORE_VERSION = 1
+
+
+def pelican_schedule_name(group: dict[str, Any]) -> str:
+    return f"{PELICAN_SCHEDULE_PREFIX}{group['name']}".strip()
+
+
+class GroupManager:
+    """Keeps every group's Pelican shared schedule in step with its Home Assistant schedule helper."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, coordinator: Any) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.coordinator = coordinator
+        self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}.groups")
+        self.pushed: dict[str, dict[str, Any]] = {}  # group id -> what was last written to Pelican
+        self.status: dict[str, dict[str, Any]] = {}  # group id -> {"state", "error", "last_push", ...}
+        self._lock = asyncio.Lock()
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._pending: CALLBACK_TYPE | None = None
+        self._listeners: list[Callable[[], None]] = []
+        # Set by the override manager: while it returns True, pushes don't apply settings directly.
+        self.override_active: Callable[[], bool] = lambda: False
+
+    @property
+    def groups(self) -> list[dict[str, Any]]:
+        return list(self.entry.options.get(CONF_GROUPS, []))
+
+    @property
+    def fallback(self) -> str:
+        return str(self.entry.options.get(CONF_FALLBACK, "") or "").strip()
+
+    def group(self, gid: str) -> dict[str, Any] | None:
+        return next((g for g in self.groups if g["id"] == gid), None)
+
+    # -- listeners for entities ------------------------------------------------------------
+
+    @callback
+    def add_listener(self, cb: Callable[[], None]) -> CALLBACK_TYPE:
+        self._listeners.append(cb)
+        return lambda: self._listeners.remove(cb)
+
+    @callback
+    def _notify(self) -> None:
+        for cb in list(self._listeners):
+            cb()
+
+    # -- lifecycle -------------------------------------------------------------------------
+
+    async def async_start(self) -> None:
+        stored = await self._store.async_load() or {}
+        self.pushed = stored.get("groups", {})
+        helpers = [g["schedule_entity"] for g in self.groups if g.get("schedule_entity")]
+        if helpers:
+            self._unsubs.append(async_track_state_change_event(self.hass, helpers, self._helper_changed))
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._interval, timedelta(minutes=GROUP_CHECK_MINUTES))
+        )
+        self.entry.async_create_background_task(self.hass, self.async_sync_all(), f"{DOMAIN} group sync")
+
+    @callback
+    def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._pending:
+            self._pending()
+            self._pending = None
+
+    @callback
+    def _helper_changed(self, event: Event) -> None:
+        # A helper's state also changes at every block boundary; the sync skips groups whose
+        # week is unchanged, so this costs nothing but a local read. Wait a little, so a burst
+        # of edits in the schedule editor is pushed once.
+        if self._pending:
+            self._pending()
+        self._pending = async_call_later(self.hass, 20, self._run_pending)
+
+    @callback
+    def _run_pending(self, _now: datetime) -> None:
+        self._pending = None
+        self.entry.async_create_background_task(self.hass, self.async_sync_all(), f"{DOMAIN} group sync")
+
+    async def _interval(self, _now: datetime) -> None:
+        await self.async_sync_all()
+
+    async def _save(self) -> None:
+        await self._store.async_save({"groups": self.pushed})
+
+    # -- syncing ---------------------------------------------------------------------------
+
+    async def async_sync_all(self, force: bool = False) -> None:
+        async with self._lock:
+            for group in self.groups:
+                await self._sync_group(group, force)
+            await self._remove_deleted_groups()
+        self._notify()
+
+    async def async_sync_group(self, gid: str, force: bool = True) -> None:
+        group = self.group(gid)
+        if group is None:
+            return
+        async with self._lock:
+            await self._sync_group(group, force)
+        self._notify()
+
+    async def _read_week(self, entity_id: str) -> dict[str, list[dict[str, Any]]]:
+        if self.hass.states.get(entity_id) is None:
+            raise ScheduleError(f"The schedule helper {entity_id} doesn't exist")
+        resp = await self.hass.services.async_call(
+            "schedule", "get_schedule", {"entity_id": entity_id}, blocking=True, return_response=True
+        )
+        week = (resp or {}).get(entity_id)
+        if not isinstance(week, dict):
+            raise ScheduleError(f"Couldn't read the schedule helper {entity_id}")
+        return week
+
+    def _plan(self, group: dict[str, Any], week: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+        occupied = group_settings(group.get("occupied", {}), "Occupied settings")
+        unoccupied = group_settings(group.get("unoccupied", {}), "Unoccupied settings")
+        return week_set_times(week, occupied, unoccupied)
+
+    def _members(self, group: dict[str, Any]) -> list[str]:
+        data = self.coordinator.data or {}
+        return [s for s in group.get("thermostats", []) if s in data]
+
+    async def _sync_group(self, group: dict[str, Any], force: bool) -> None:
+        gid = group["id"]
+        status = self.status.setdefault(gid, {})
+        entity_id = group.get("schedule_entity")
+        if not entity_id:
+            status.update(state="No schedule helper", error=None)
+            return
+        try:
+            days = self._plan(group, await self._read_week(entity_id))
+        except ScheduleError as err:
+            status.update(state="Error", error=str(err))
+            _LOGGER.warning("Pelican group %s: %s", group["name"], err)
+            return
+
+        name = pelican_schedule_name(group)
+        members = self._members(group)
+        prev = self.pushed.get(gid) or {}
+        same_schedule = prev.get("pelican") == name
+        data = self.coordinator.data or {}
+        off_schedule = [
+            s for s in members
+            if data[s].get("scheduleName") != name or str(data[s].get("schedule", "On")).lower() == "off"
+        ]
+        removed = [s for s in prev.get("zones", []) if s not in members]
+        if not force and same_schedule and prev.get("days") == days and not off_schedule and not removed:
+            status.update(state="In sync", error=None, last_push=prev.get("last_push"))
+            status["plan"] = {d: describe_day(t) for d, t in days.items()}
+            return
+
+        status.update(state="Pushing", error=None)
+        self._notify()
+        api = self.coordinator.api
+        today = DAYS[(dt_util.now().weekday() + 1) % 7]
+        changed_days: list[str] = []
+        try:
+            for day in DAYS:
+                old = (prev.get("days") or {}).get(day) if same_schedule else None
+                if not force and old == days[day]:
+                    continue
+                changed_days.append(day)
+                for n, st in enumerate(days[day], start=1):
+                    value = set_time_value(st)
+                    if n == 1:
+                        value = "scheduleRepeat:Weekly;" + value
+                    await api.set_raw(
+                        "SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", value
+                    )
+                # Remove set times left over from a longer earlier version of this day.
+                left_over = MAX_SET_TIMES if force or old is None and same_schedule else len(old or [])
+                for n in range(len(days[day]) + 1, left_over + 1):
+                    await api.set_raw("SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", "delete:Yes;")
+
+            # Put the group's thermostats on the schedule. Pelican doesn't apply a schedule's
+            # current settings when a thermostat joins it (only at the next set time), so apply
+            # them directly too, unless an override is running.
+            now_settings = settings_at(days[today], _minute_now())
+            apply_to = set(off_schedule) | (set(members) if today in changed_days else set())
+            for serial in members:
+                values: dict[str, Any] = {}
+                if serial in off_schedule:
+                    values["schedule"] = name
+                if serial in apply_to and not self.override_active():
+                    values.update(now_settings)
+                if values:
+                    await api.set_attributes(serial, _clamp(data.get(serial, {}), values))
+
+            for serial in removed:
+                if self.fallback:
+                    await api.set_attributes(serial, {"schedule": self.fallback})
+
+            old_name = prev.get("pelican")
+            if old_name and old_name != name:
+                await self._delete_pelican_schedule(old_name, [s for s in prev.get("zones", []) if s not in members])
+        except PelicanError as err:
+            status.update(state="Error", error=f"Pelican refused part of the push: {err}")
+            _LOGGER.warning("Pelican group %s: push failed: %s", group["name"], err)
+            # Forget what was written, so the next sync writes every day again.
+            self.pushed.pop(gid, None)
+            await self._save()
+            return
+
+        stamp = dt_util.now().isoformat(timespec="seconds")
+        self.pushed[gid] = {"pelican": name, "days": days, "zones": members, "last_push": stamp}
+        await self._save()
+        status.update(state="In sync", error=None, last_push=stamp)
+        status["plan"] = {d: describe_day(t) for d, t in days.items()}
+        _LOGGER.info(
+            "Pelican group %s: pushed %s to schedule %s for %d thermostats",
+            group["name"], ", ".join(changed_days) or "no day changes", name, len(members),
+        )
+        await self.coordinator.async_request_refresh()
+
+    async def async_apply_current(self) -> None:
+        """Put every group's thermostats on their group's settings for this moment (after an override)."""
+        today = DAYS[(dt_util.now().weekday() + 1) % 7]
+        data = self.coordinator.data or {}
+        for group in self.groups:
+            days = (self.pushed.get(group["id"]) or {}).get("days")
+            if not days:
+                continue
+            settings = settings_at(days[today], _minute_now())
+            for serial in self._members(group):
+                await self.coordinator.api.set_attributes(serial, _clamp(data.get(serial, {}), settings))
+
+    async def _delete_pelican_schedule(self, name: str, leftover_zones: list[str]) -> None:
+        """Delete a schedule Home Assistant made, once no thermostat is left on it."""
+        data = self.coordinator.data or {}
+        still_on = [s for s, d in data.items() if d.get("scheduleName") == name and s not in leftover_zones]
+        for serial in leftover_zones:
+            if self.fallback:
+                await self.coordinator.api.set_attributes(serial, {"schedule": self.fallback})
+                still_on = [s for s in still_on if s != serial]
+            else:
+                still_on.append(serial)
+        if still_on:
+            _LOGGER.info("Pelican schedule %s is still used by %d thermostats; keeping it", name, len(still_on))
+            return
+        await self.coordinator.api.set_raw("SharedSchedule", f"name:{name};", "scheduleDelete:Yes;")
+
+    async def _remove_deleted_groups(self) -> None:
+        current = {g["id"] for g in self.groups}
+        for gid in [g for g in self.pushed if g not in current]:
+            prev = self.pushed[gid]
+            try:
+                await self._delete_pelican_schedule(prev.get("pelican", ""), prev.get("zones", []))
+            except PelicanError as err:
+                _LOGGER.warning("Pelican: couldn't clean up the schedule of a deleted group: %s", err)
+                continue
+            self.pushed.pop(gid)
+            self.status.pop(gid, None)
+            await self._save()
+
+
+def _minute_now() -> int:
+    now = dt_util.now()
+    return now.hour * 60 + now.minute
+
+
+def _clamp(d: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """Keep setpoints inside the thermostat's own limits, which Pelican enforces anyway."""
+    out = dict(values)
+    for attr, lo, hi in (
+        ("heatSetting", "minHeatSetting", "maxHeatSetting"),
+        ("coolSetting", "minCoolSetting", "maxCoolSetting"),
+    ):
+        if attr not in out:
+            continue
+        for limit, pick in ((lo, max), (hi, min)):
+            try:
+                out[attr] = pick(int(out[attr]), int(float(d[limit])))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return out

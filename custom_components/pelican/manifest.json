@@ -1,6 +1,7 @@
 {
   "domain": "pelican",
   "name": "Pelican Wireless",
+  "after_dependencies": ["schedule"],
   "codeowners": ["@Shep-Fusion"],
   "config_flow": true,
   "documentation": "https://github.com/Shep-Fusion/ha-pelican-wireless",
