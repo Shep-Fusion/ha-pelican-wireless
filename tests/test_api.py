@@ -283,3 +283,10 @@ async def test_get_raw(api, fake):
     items = await api.get_raw("ThermostatSchedule", "name:Lobby;")
     assert len(items) == 1 and fake.requests[-1]["selection"] == "name:Lobby;"
     assert "value" not in fake.requests[-1]
+
+
+async def test_set_raw(api, fake):
+    fake.body = SET_OK
+    assert await api.set_raw("SharedSchedule", "name:Test;", "scheduleRepeat:Weekly;") == "Updated"
+    q = fake.requests[-1]
+    assert (q["request"], q["object"], q["selection"], q["value"]) == ("set", "SharedSchedule", "name:Test;", "scheduleRepeat:Weekly;")

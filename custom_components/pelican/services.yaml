@@ -95,3 +95,20 @@ api_get:
       example: "eventId;title;startTime;"
       selector:
         text:
+api_set:
+  fields:
+    object:
+      required: true
+      example: SharedSchedule
+      selector:
+        text:
+    selection:
+      required: true
+      example: "name:HA Test;"
+      selector:
+        text:
+    value:
+      required: true
+      example: "scheduleRepeat:Weekly;"
+      selector:
+        text:

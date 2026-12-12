@@ -29,6 +29,7 @@ SERVICE_GET_EVENTS = "get_events"
 SERVICE_SET_EVENT = "set_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_API_GET = "api_get"
+SERVICE_API_SET = "api_set"
 
 GET_EVENTS_SCHEMA = vol.Schema({vol.Optional("entity_id"): cv.entity_ids})
 SET_EVENT_SCHEMA = vol.Schema(
@@ -57,6 +58,14 @@ API_GET_SCHEMA = vol.Schema(
         vol.Required("object"): cv.string,
         vol.Optional("selection", default=""): cv.string,
         vol.Optional("value", default=""): cv.string,
+    }
+)
+
+API_SET_SCHEMA = vol.Schema(
+    {
+        vol.Required("object"): cv.string,
+        vol.Required("selection"): cv.string,
+        vol.Required("value"): cv.string,
     }
 )
 
@@ -202,6 +211,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(f"Pelican refused the request: {err}") from err
         return {"count": len(items), "items": items}
 
+    async def api_set(call: ServiceCall) -> ServiceResponse:
+        obj, selection, value = call.data["object"], call.data["selection"], call.data["value"]
+        _LOGGER.warning("Raw Pelican set request: object=%s selection=%s value=%s", obj, selection, value)
+        try:
+            message = await _api(hass).set_raw(obj, selection, value)
+        except PelicanError as err:
+            raise HomeAssistantError(f"Pelican refused the request: {err}") from err
+        for coordinator in _coordinators(hass):
+            await coordinator.async_request_refresh()
+        return {"message": message}
+
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, get_events, GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY
     )
@@ -214,4 +234,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_API_GET, api_get, API_GET_SCHEMA, supports_response=SupportsResponse.ONLY
+    )
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_API_SET, api_set, API_SET_SCHEMA, supports_response=SupportsResponse.OPTIONAL
     )
