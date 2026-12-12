@@ -112,6 +112,24 @@
           "description": "Attributes to return, e.g. eventId;title;startTime;"
         }
       }
+    },
+    "api_set": {
+      "name": "Write to Pelican API",
+      "description": "Raw set request to the Pelican API, for testing features Pelican doesn't document. It changes real settings: use with care. Returns Pelican's message.",
+      "fields": {
+        "object": {
+          "name": "Object",
+          "description": "Pelican object, e.g. SharedSchedule."
+        },
+        "selection": {
+          "name": "Selection",
+          "description": "Which objects, e.g. name:HA Test;"
+        },
+        "value": {
+          "name": "Values",
+          "description": "attribute:value pairs, e.g. scheduleRepeat:Weekly;"
+        }
+      }
     }
   }
 }

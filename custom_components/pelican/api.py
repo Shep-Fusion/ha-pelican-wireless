@@ -108,6 +108,11 @@ class PelicanApi:
         root = await self._request(params)
         return [_collect(item) for item in root.findall(obj)]
 
+    async def set_raw(self, obj: str, selection: str, value: str) -> str:
+        """SET on any object (for testing undocumented features); returns Pelican's message."""
+        root = await self._request({"request": "set", "object": obj, "selection": selection, "value": value})
+        return (root.findtext("message") or "").strip()
+
     async def get_events(self, selection: str = "") -> list[dict[str, Any]]:
         """Current and upcoming one-time events (ThermostatEvent), including ones made in the Pelican app."""
         try:

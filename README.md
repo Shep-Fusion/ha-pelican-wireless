@@ -21,6 +21,7 @@ Pelican's API can write a thermostat's recurring schedule but cannot read it bac
 - `pelican.set_event` (administrators only) creates an event on one or more thermostats (date, start, end, mode, heat/cool settings, fan, keypad), then reads Pelican's copy back and reports `verified` and any `problems`. Events can't cross midnight. Home Assistant's events get ids like `ha-<serial>-<yyyymmdd>-<hhmm>`, so sending the same event again updates it.
 - `pelican.delete_event` (administrators only) deletes events by id, or Home Assistant's own events on given thermostats (optionally on one date). Events made in the Pelican app are only deleted by id.
 - `pelican.api_get` (administrators only) is a read-only request to the Pelican API, for diagnostics.
+- `pelican.api_set` (administrators only) is a raw set request, for testing features Pelican doesn't document. It changes real settings; every use is logged.
 
 ```yaml
 action: pelican.set_event
