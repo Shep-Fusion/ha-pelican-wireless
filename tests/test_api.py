@@ -253,33 +253,33 @@ async def test_get_devices(api, fake):
 
 
 
-SCHEDULE = """<result>
-<ThermostatSchedule><serialNo>AAAA1111</serialNo><dayOfWeek>Monday</dayOfWeek><setTime>1</setTime><startTime>08:29</startTime><system>Auto</system></ThermostatSchedule>
-<ThermostatSchedule><serialNo>AAAA1111</serialNo><dayOfWeek>Monday</dayOfWeek><setTime>2</setTime><startTime>17:00</startTime><system>Off</system></ThermostatSchedule>
-<success>1</success><message>ok</message></result>"""
+EVENTS = """<result>
+<ThermostatEvent><serialNo>AAAA1111</serialNo><eventId>ha-AAAA1111-20261212-0730</eventId><startDate>2026-12-12</startDate><startTime>07:30:00</startTime><endTime>17:00:00</endTime><system>Auto</system></ThermostatEvent>
+<success>1</success><message>Retrieved attributes for 1 events.</message></result>"""
+SCHEDULE = EVENTS.replace("ThermostatEvent", "ThermostatSchedule")
 
 
-async def test_schedule_get_set_delete(api, fake):
-    fake.body = SCHEDULE
-    entries = await api.get_schedule("AAAA1111")
-    assert [e["setTime"] for e in entries] == ["1", "2"]
+async def test_events(api, fake):
+    fake.body = EVENTS
+    events = await api.get_events("serialNo:AAAA1111;")
+    assert events[0]["eventId"] == "ha-AAAA1111-20261212-0730"
     q = fake.requests[-1]
-    assert q["object"] == "ThermostatSchedule" and q["selection"] == "serialNo:AAAA1111;"
-    assert "startTime" in q["value"]
+    assert q["object"] == "ThermostatEvent" and q["selection"] == "origin:all;serialNo:AAAA1111;"
+
+    fake.body = "<result><success>0</success><message>No events found matching selection criteria.</message></result>"
+    assert await api.get_events() == []
 
     fake.body = SET_OK
-    await api.set_schedule_entry("AAAA1111", "Monday", 1, {"startTime": "07:45", "system": "Auto", "heatSetting": 68})
+    await api.set_event("AAAA1111", {"eventId": "x", "startTime": "07:30:00", "system": "Auto"})
     q = fake.requests[-1]
-    assert q["request"] == "set" and q["object"] == "ThermostatSchedule"
-    assert q["selection"] == "serialNo:AAAA1111;dayOfWeek:Monday;setTime:1;"
-    assert q["value"] == "startTime:07:45;system:Auto;heatSetting:68;"
-
-    await api.delete_schedule_entry("AAAA1111", "Monday", 2)
-    assert fake.requests[-1]["value"] == "delete:Yes;"
+    assert q["request"] == "set" and q["selection"] == "serialNo:AAAA1111;"
+    assert q["value"] == "eventId:x;startTime:07:30:00;system:Auto;"
+    await api.delete_event("x")
+    assert fake.requests[-1]["selection"] == "eventId:x;" and fake.requests[-1]["value"] == "delete:Yes;"
 
 
 async def test_get_raw(api, fake):
     fake.body = SCHEDULE
     items = await api.get_raw("ThermostatSchedule", "name:Lobby;")
-    assert len(items) == 2 and fake.requests[-1]["selection"] == "name:Lobby;"
+    assert len(items) == 1 and fake.requests[-1]["selection"] == "name:Lobby;"
     assert "value" not in fake.requests[-1]

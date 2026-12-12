@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import aiohttp
 
-from .const import CONTROLLER_ATTRS, DEVICE_ATTRS, READ_ATTRS, SCHEDULE_ATTRS
+from .const import CONTROLLER_ATTRS, DEVICE_ATTRS, EVENT_ATTRS, READ_ATTRS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -108,30 +108,33 @@ class PelicanApi:
         root = await self._request(params)
         return [_collect(item) for item in root.findall(obj)]
 
-    async def get_schedule(self, serial: str) -> list[dict[str, Any]]:
-        """Every entry of one thermostat's own recurring schedule (ThermostatSchedule)."""
-        return await self.get_raw(
-            "ThermostatSchedule", f"serialNo:{serial};", ";".join(SCHEDULE_ATTRS) + ";"
-        )
+    async def get_events(self, selection: str = "") -> list[dict[str, Any]]:
+        """Current and upcoming one-time events (ThermostatEvent), including ones made in the Pelican app."""
+        try:
+            return await self.get_raw("ThermostatEvent", f"origin:all;{selection}", ";".join(EVENT_ATTRS) + ";")
+        except PelicanError as err:
+            if "no events found" in str(err).lower():
+                return []
+            raise
 
-    async def set_schedule_entry(self, serial: str, day: str, set_time: int, values: dict[str, str | int]) -> None:
-        """Create or overwrite one set time of a thermostat's own schedule."""
+    async def set_event(self, serial: str, values: dict[str, str | int]) -> None:
+        """Create (or update, for an existing eventId) a one-time event on one thermostat."""
         await self._request(
             {
                 "request": "set",
-                "object": "ThermostatSchedule",
-                "selection": f"serialNo:{serial};dayOfWeek:{day};setTime:{set_time};",
+                "object": "ThermostatEvent",
+                "selection": f"serialNo:{serial};",
                 "value": "".join(f"{k}:{v};" for k, v in values.items()),
             }
         )
 
-    async def delete_schedule_entry(self, serial: str, day: str, set_time: int) -> None:
-        """Remove one set time of a thermostat's own schedule."""
+    async def delete_event(self, event_id: str) -> None:
+        """Delete one event by its eventId."""
         await self._request(
             {
                 "request": "set",
-                "object": "ThermostatSchedule",
-                "selection": f"serialNo:{serial};dayOfWeek:{day};setTime:{set_time};",
+                "object": "ThermostatEvent",
+                "selection": f"eventId:{event_id};",
                 "value": "delete:Yes;",
             }
         )

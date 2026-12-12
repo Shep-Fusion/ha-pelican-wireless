@@ -1,4 +1,12 @@
-get_schedule:
+get_events:
+  fields:
+    entity_id:
+      selector:
+        entity:
+          integration: pelican
+          domain: climate
+          multiple: true
+set_event:
   fields:
     entity_id:
       required: true
@@ -7,40 +15,76 @@ get_schedule:
           integration: pelican
           domain: climate
           multiple: true
-set_schedule:
-  fields:
-    entity_id:
+    date:
       required: true
       selector:
-        entity:
-          integration: pelican
-          domain: climate
-          multiple: true
-    schedule:
+        date:
+    start:
       required: true
-      example: '{"weekdays": [{"time": "07:30", "system": "Auto", "heat": 68, "cool": 76}, {"time": "17:00", "system": "Off"}]}'
+      example: "07:30"
       selector:
-        object:
-    repeat:
+        time:
+    end:
+      required: true
+      example: "17:00"
+      selector:
+        time:
+    system:
+      required: true
       selector:
         select:
           options:
-            - Daily
-            - Weekday
-            - Weekly
-    activate:
-      default: false
+            - Auto
+            - Heat
+            - Cool
+            - "Off"
+    heat:
       selector:
-        boolean:
-    dry_run:
-      default: true
+        number:
+          min: 45
+          max: 90
+          unit_of_measurement: "°F"
+    cool:
       selector:
-        boolean:
+        number:
+          min: 50
+          max: 95
+          unit_of_measurement: "°F"
+    fan:
+      selector:
+        select:
+          options:
+            - Auto
+            - "On"
+    keypad:
+      selector:
+        select:
+          options:
+            - "On"
+            - "Off"
+    title:
+      selector:
+        text:
+delete_event:
+  fields:
+    event_id:
+      selector:
+        text:
+          multiple: true
+    entity_id:
+      selector:
+        entity:
+          integration: pelican
+          domain: climate
+          multiple: true
+    date:
+      selector:
+        date:
 api_get:
   fields:
     object:
       required: true
-      example: ThermostatSchedule
+      example: ThermostatEvent
       selector:
         text:
     selection:
@@ -48,6 +92,6 @@ api_get:
       selector:
         text:
     value:
-      example: "dayOfWeek;setTime;startTime;"
+      example: "eventId;title;startTime;"
       selector:
         text:

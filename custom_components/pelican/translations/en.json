@@ -21,39 +21,77 @@
     }
   },
   "services": {
-    "get_schedule": {
-      "name": "Get schedule",
-      "description": "Reads each thermostat's own recurring schedule from Pelican and returns it.",
+    "get_events": {
+      "name": "Get events",
+      "description": "Lists current and upcoming one-time Pelican events, including ones made in the Pelican app.",
       "fields": {
         "entity_id": {
           "name": "Thermostats",
-          "description": "Pelican thermostats to read."
+          "description": "Only these thermostats (optional)."
         }
       }
     },
-    "set_schedule": {
-      "name": "Set schedule",
-      "description": "Writes set times to each thermostat's own Pelican schedule, then reads it back to check. Days not listed are left unchanged. Starts as a dry run.",
+    "set_event": {
+      "name": "Set event",
+      "description": "Creates (or updates) a one-time event that Pelican runs itself, then checks Pelican's copy. Outside the event the thermostat follows its normal schedule.",
       "fields": {
         "entity_id": {
           "name": "Thermostats",
-          "description": "Pelican thermostats to change."
+          "description": "Pelican thermostats."
         },
-        "schedule": {
-          "name": "Schedule",
-          "description": "Days (Sunday-Saturday, or weekdays, weekend, daily) each with a list of set times: time (HH:MM), system (Auto, Heat, Cool, Off), heat, cool, fan, keypad."
+        "date": {
+          "name": "Date",
+          "description": "Day of the event."
         },
-        "repeat": {
-          "name": "Repeat",
-          "description": "Also set the thermostat's schedule repeat (Daily, Weekday or Weekly)."
+        "start": {
+          "name": "Start",
+          "description": "Start time."
         },
-        "activate": {
-          "name": "Use this schedule",
-          "description": "Switch the thermostat from a shared schedule to its own schedule."
+        "end": {
+          "name": "End",
+          "description": "End time, the same day."
         },
-        "dry_run": {
-          "name": "Dry run",
-          "description": "Only show what would be sent to Pelican; change nothing."
+        "system": {
+          "name": "Mode",
+          "description": "Auto, Heat, Cool or Off during the event."
+        },
+        "heat": {
+          "name": "Heat setting",
+          "description": "Heat setpoint (°F)."
+        },
+        "cool": {
+          "name": "Cool setting",
+          "description": "Cool setpoint (°F)."
+        },
+        "fan": {
+          "name": "Fan",
+          "description": "Auto or On."
+        },
+        "keypad": {
+          "name": "Keypad",
+          "description": "On (unlocked) or Off (locked)."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Label shown in the Pelican app."
+        }
+      }
+    },
+    "delete_event": {
+      "name": "Delete event",
+      "description": "Deletes events by id, or Home Assistant's events for the given thermostats (optionally on one date). Events made in the Pelican app are only deleted by id.",
+      "fields": {
+        "event_id": {
+          "name": "Event ids",
+          "description": "Events to delete."
+        },
+        "entity_id": {
+          "name": "Thermostats",
+          "description": "Delete Home Assistant's events on these thermostats."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Only events on this date."
         }
       }
     },
@@ -63,7 +101,7 @@
       "fields": {
         "object": {
           "name": "Object",
-          "description": "Pelican object, e.g. ThermostatSchedule."
+          "description": "Pelican object, e.g. ThermostatEvent."
         },
         "selection": {
           "name": "Selection",
@@ -71,7 +109,7 @@
         },
         "value": {
           "name": "Attributes",
-          "description": "Attributes to return, e.g. dayOfWeek;setTime;startTime;"
+          "description": "Attributes to return, e.g. eventId;title;startTime;"
         }
       }
     }
