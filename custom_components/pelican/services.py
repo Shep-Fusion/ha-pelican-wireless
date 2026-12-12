@@ -1,7 +1,14 @@
-"""Services: read Pelican data, and read or write a thermostat's own schedule."""
+"""Services: one-time Pelican events (create, list, delete) and a read-only API request.
+
+Pelican's API can write a thermostat's recurring schedule but not read it back, so Home
+Assistant manages comfort periods as one-time events instead: Pelican stores and runs
+them itself, and they can be read back to check and deleted. Outside an event the
+thermostat follows its normal Pelican schedule.
+"""
 
 from __future__ import annotations
 
+from datetime import date
 import logging
 from typing import Any
 
@@ -14,32 +21,35 @@ from homeassistant.helpers.service import async_register_admin_service
 
 from .api import PelicanError
 from .const import DOMAIN
-from .schedule import ScheduleError, mismatches, plan, summarize
+from .schedule import ScheduleError, event_mismatches, event_values, fmt_time, parse_time
 
 _LOGGER = logging.getLogger(__name__)
 
-SERVICE_GET_SCHEDULE = "get_schedule"
-SERVICE_SET_SCHEDULE = "set_schedule"
+SERVICE_GET_EVENTS = "get_events"
+SERVICE_SET_EVENT = "set_event"
+SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_API_GET = "api_get"
 
-ENTRY = vol.Schema(
+GET_EVENTS_SCHEMA = vol.Schema({vol.Optional("entity_id"): cv.entity_ids})
+SET_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("time"): cv.string,
+        vol.Required("entity_id"): cv.entity_ids,
+        vol.Required("date"): cv.date,
+        vol.Required("start"): cv.string,
+        vol.Required("end"): cv.string,
         vol.Required("system"): cv.string,
         vol.Optional("heat"): vol.Coerce(float),
         vol.Optional("cool"): vol.Coerce(float),
         vol.Optional("fan"): cv.string,
         vol.Optional("keypad"): cv.string,
+        vol.Optional("title", default="Home Assistant"): cv.string,
     }
 )
-GET_SCHEDULE_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_ids})
-SET_SCHEDULE_SCHEMA = vol.Schema(
+DELETE_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("entity_id"): cv.entity_ids,
-        vol.Required("schedule"): {cv.string: [ENTRY]},
-        vol.Optional("repeat"): vol.In(["Daily", "Weekday", "Weekly"]),
-        vol.Optional("activate", default=False): cv.boolean,
-        vol.Optional("dry_run", default=True): cv.boolean,
+        vol.Optional("event_id"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("entity_id"): cv.entity_ids,
+        vol.Optional("date"): cv.date,
     }
 )
 API_GET_SCHEMA = vol.Schema(
@@ -51,12 +61,24 @@ API_GET_SCHEMA = vol.Schema(
 )
 
 
+def event_id(serial: str, day: date, start_minutes: int) -> str:
+    """Home Assistant's events get predictable ids, so the same request updates rather than duplicates."""
+    return f"ha-{serial}-{day:%Y%m%d}-{start_minutes // 60:02d}{start_minutes % 60:02d}"
+
+
 def _coordinators(hass: HomeAssistant) -> list[Any]:
     return [
         e.runtime_data
         for e in hass.config_entries.async_entries(DOMAIN)
         if getattr(e, "runtime_data", None) is not None
     ]
+
+
+def _api(hass: HomeAssistant) -> Any:
+    coordinators = _coordinators(hass)
+    if not coordinators:
+        raise ServiceValidationError("Pelican Wireless is not loaded")
+    return coordinators[0].api
 
 
 def _resolve(hass: HomeAssistant, entity_ids: list[str]) -> list[tuple[str, Any, str]]:
@@ -75,93 +97,120 @@ def _resolve(hass: HomeAssistant, entity_ids: list[str]) -> list[tuple[str, Any,
     return out
 
 
-def _schedule_state(coordinator: Any, serial: str) -> dict[str, Any]:
-    d = coordinator.data.get(serial, {})
-    return {k: d.get(k) for k in ("name", "schedule", "scheduleName", "scheduleRepeat")}
+def _serial_to_entity(hass: HomeAssistant) -> dict[str, str]:
+    registry = er.async_get(hass)
+    return {
+        e.unique_id.removeprefix("pelican_"): e.entity_id
+        for e in registry.entities.values()
+        if e.platform == DOMAIN and e.domain == "climate"
+    }
 
 
-async def _read(coordinator: Any, serial: str) -> list[dict[str, Any]]:
+async def _events(api: Any, selection: str = "") -> list[dict[str, Any]]:
     try:
-        return await coordinator.api.get_schedule(serial)
+        return await api.get_events(selection)
     except PelicanError as err:
-        raise HomeAssistantError(f"Pelican refused to read the schedule: {err}") from err
+        raise HomeAssistantError(f"Pelican refused to list events: {err}") from err
 
 
 def async_setup_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, SERVICE_GET_SCHEDULE):
+    if hass.services.has_service(DOMAIN, SERVICE_GET_EVENTS):
         return
 
-    async def get_schedule(call: ServiceCall) -> ServiceResponse:
-        result: dict[str, Any] = {}
-        for entity_id, coordinator, serial in _resolve(hass, call.data["entity_id"]):
-            entries = await _read(coordinator, serial)
-            result[entity_id] = {
-                **_schedule_state(coordinator, serial),
-                "days": summarize(entries),
-                "raw": entries,
-            }
-        return result
+    async def get_events(call: ServiceCall) -> ServiceResponse:
+        api = _api(hass)
+        names = _serial_to_entity(hass)
+        if call.data.get("entity_id"):
+            items = []
+            for _, coordinator, serial in _resolve(hass, call.data["entity_id"]):
+                items += await _events(coordinator.api, f"serialNo:{serial};")
+        else:
+            items = await _events(api)
+        for item in items:
+            item["entity_id"] = names.get(str(item.get("serialNo", "")))
+        return {"count": len(items), "events": items}
 
-    async def set_schedule(call: ServiceCall) -> ServiceResponse:
-        dry_run = call.data["dry_run"]
+    async def set_event(call: ServiceCall) -> ServiceResponse:
+        try:
+            start, end = parse_time(call.data["start"]), parse_time(call.data["end"])
+            settings = event_values({k: call.data.get(k) for k in ("system", "heat", "cool", "fan", "keypad")})
+        except ScheduleError as err:
+            raise ServiceValidationError(str(err)) from err
+        if end <= start:
+            raise ServiceValidationError("The event must end after it starts, on the same day (Pelican events can't cross midnight)")
+        day: date = call.data["date"]
         result: dict[str, Any] = {}
         for entity_id, coordinator, serial in _resolve(hass, call.data["entity_id"]):
-            before = await _read(coordinator, serial)
-            try:
-                ops = plan(before, call.data["schedule"])
-            except ScheduleError as err:
-                raise ServiceValidationError(str(err)) from err
-            thermostat: dict[str, str] = {}
-            if call.data.get("repeat"):
-                thermostat["scheduleRepeat"] = call.data["repeat"]
-            if call.data["activate"]:
-                thermostat["schedule"] = "On"
-            zone: dict[str, Any] = {
-                **_schedule_state(coordinator, serial),
-                "dry_run": dry_run,
-                "before": summarize(before),
-                "operations": ops,
-                "thermostat_settings": thermostat,
+            eid = event_id(serial, day, start)
+            values = {
+                "eventId": eid,
+                "title": call.data["title"],
+                "startDate": day.isoformat(),
+                "startTime": fmt_time(start) + ":00",
+                "endTime": fmt_time(end) + ":00",
+                **settings,
             }
-            if not dry_run:
-                done = 0
-                try:
-                    for op in ops:
-                        if op["op"] == "set":
-                            await coordinator.api.set_schedule_entry(serial, op["day"], op["set_time"], op["values"])
-                        else:
-                            await coordinator.api.delete_schedule_entry(serial, op["day"], op["set_time"])
-                        done += 1
-                    if thermostat:
-                        await coordinator.api.set_attributes(serial, thermostat)
-                except PelicanError as err:
-                    _LOGGER.warning("Pelican schedule write for %s stopped after %d of %d steps: %s",
-                                    entity_id, done, len(ops), err)
-                    zone["error"] = f"Stopped after {done} of {len(ops)} steps: {err}"
-                after = await _read(coordinator, serial)
-                zone["after"] = summarize(after)
-                zone["problems"] = mismatches(ops[:done], after)
-                zone["verified"] = "error" not in zone and not zone["problems"]
-                await coordinator.async_request_refresh()
+            zone: dict[str, Any] = {"event_id": eid, "sent": values}
+            try:
+                await coordinator.api.set_event(serial, values)
+            except PelicanError as err:
+                zone.update(verified=False, error=str(err))
+                result[entity_id] = zone
+                continue
+            found = next(
+                (e for e in await _events(coordinator.api, f"serialNo:{serial};") if e.get("eventId") == eid), None
+            )
+            zone["pelican"] = found
+            zone["problems"] = event_mismatches(values, found)
+            zone["verified"] = not zone["problems"]
+            if not zone["verified"]:
+                _LOGGER.warning("Pelican event %s for %s did not check out: %s", eid, entity_id, zone["problems"])
             result[entity_id] = zone
         return result
 
+    async def delete_event(call: ServiceCall) -> ServiceResponse:
+        api = _api(hass)
+        ids: list[str] = list(call.data.get("event_id", []))
+        if call.data.get("entity_id"):
+            day: date | None = call.data.get("date")
+            for _, coordinator, serial in _resolve(hass, call.data["entity_id"]):
+                for e in await _events(coordinator.api, f"serialNo:{serial};"):
+                    eid = str(e.get("eventId", ""))
+                    if not eid.startswith("ha-"):
+                        continue  # only Home Assistant's own events, never ones made in the Pelican app
+                    if day is None or eid.split("-")[2:3] == [f"{day:%Y%m%d}"]:
+                        ids.append(eid)
+        if not ids:
+            return {"deleted": [], "remaining": []}
+        errors = {}
+        for eid in ids:
+            try:
+                await api.delete_event(eid)
+            except PelicanError as err:
+                errors[eid] = str(err)
+        left = {str(e.get("eventId")) for e in await _events(api)}
+        return {
+            "deleted": [i for i in ids if i not in left and i not in errors],
+            "remaining": [i for i in ids if i in left],
+            "errors": errors,
+        }
+
     async def api_get(call: ServiceCall) -> ServiceResponse:
-        coordinators = _coordinators(hass)
-        if not coordinators:
-            raise ServiceValidationError("Pelican Wireless is not loaded")
         try:
-            items = await coordinators[0].api.get_raw(call.data["object"], call.data["selection"], call.data["value"])
+            items = await _api(hass).get_raw(call.data["object"], call.data["selection"], call.data["value"])
         except PelicanError as err:
             raise HomeAssistantError(f"Pelican refused the request: {err}") from err
         return {"count": len(items), "items": items}
 
     hass.services.async_register(
-        DOMAIN, SERVICE_GET_SCHEDULE, get_schedule, GET_SCHEDULE_SCHEMA, supports_response=SupportsResponse.ONLY
+        DOMAIN, SERVICE_GET_EVENTS, get_events, GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY
     )
-    # Writing schedules and raw reads are for administrators only.
+    # Changing the building's settings and raw reads are for administrators only.
     async_register_admin_service(
-        hass, DOMAIN, SERVICE_SET_SCHEDULE, set_schedule, SET_SCHEDULE_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+        hass, DOMAIN, SERVICE_SET_EVENT, set_event, SET_EVENT_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_DELETE_EVENT, delete_event, DELETE_EVENT_SCHEMA, supports_response=SupportsResponse.OPTIONAL
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_API_GET, api_get, API_GET_SCHEMA, supports_response=SupportsResponse.ONLY

@@ -7,34 +7,30 @@ Unofficial custom integration for Pelican Wireless thermostats, using Pelican's 
 - Per Pelican zone controller (the controller that runs a rooftop unit), a device with **Status** (Off, Fan only, Heating/Cooling low or high stage), **Supply air**, **Return air** and **Outside air** temperatures, **Supply-return difference**, **Static pressure** (in. w.c.), **Economizer** (% open), and counts of zones calling for heat, calling for cooling and waiting. Zone thermostats are linked to the unit that serves them. The zone controller object is not in Pelican's published API documentation, so this part may change if Pelican changes it.
 - Every device on the site (thermostats, zone controllers, wireless repeaters, gateway) gets a diagnostic **Last restart** time from Pelican's device list; repeaters and the gateway appear as devices of their own.
 - Polls every 2 minutes (the device list every 10 minutes). After a change, made from Home Assistant, the Pelican app or a thermostat (not by the schedule), it refreshes straight away and polls every minute for the next 30 minutes.
-- Services for schedules (see below), so Home Assistant can manage the schedules that Pelican itself runs.
+- Services for one-time events (see below), so Home Assistant can plan comfort periods that Pelican itself runs.
 - Credentials are entered in the Home Assistant setup form and stored only in your Home Assistant instance.
 
 ## Install (HACS)
 HACS → ⋮ → Custom repositories → add this repo URL, type **Integration** → Download → restart Home Assistant → Settings → Devices & services → Add integration → **Pelican Wireless**.
 
-## Schedules
+## Schedules and events
 
-Pelican keeps running its own schedules even when Home Assistant or the internet is down, so the integration lets Home Assistant *write* those schedules rather than replace them.
+Pelican's API can write a thermostat's recurring schedule but cannot read it back, so Home Assistant manages comfort periods as **one-time events** instead. Pelican stores and runs events itself, even when Home Assistant or the internet is down, and they can be read back to check and deleted. Outside an event a thermostat follows its normal Pelican schedule, which stays as the fallback.
 
-- `pelican.get_schedule` returns each thermostat's own recurring schedule, plus which schedule the thermostat is using (`schedule`, `scheduleName`, `scheduleRepeat`).
-- `pelican.set_schedule` (administrators only) writes set times to each thermostat's own schedule, then reads the schedule back and reports `verified` and any `problems`. Days you don't list are left unchanged. It defaults to a **dry run** that only shows the operations it would send; set `dry_run: false` to write. `activate: true` switches the thermostat from a shared schedule to its own schedule, and `repeat` sets Daily, Weekday or Weekly.
+- `pelican.get_events` lists current and upcoming events, including ones made in the Pelican app.
+- `pelican.set_event` (administrators only) creates an event on one or more thermostats (date, start, end, mode, heat/cool settings, fan, keypad), then reads Pelican's copy back and reports `verified` and any `problems`. Events can't cross midnight. Home Assistant's events get ids like `ha-<serial>-<yyyymmdd>-<hhmm>`, so sending the same event again updates it.
+- `pelican.delete_event` (administrators only) deletes events by id, or Home Assistant's own events on given thermostats (optionally on one date). Events made in the Pelican app are only deleted by id.
 - `pelican.api_get` (administrators only) is a read-only request to the Pelican API, for diagnostics.
 
 ```yaml
-action: pelican.set_schedule
+action: pelican.set_event
 data:
   entity_id: climate.front_office
-  dry_run: true
-  repeat: Weekly
-  schedule:
-    weekdays:
-      - {time: "07:30", system: Auto, heat: 68, cool: 76}
-      - {time: "17:00", system: "Off"}
-    weekend:
-      - {time: "00:00", system: "Off"}
+  date: "2026-12-14"
+  start: "07:45"
+  end: "16:30"
+  system: Auto
+  heat: 68
+  cool: 76
 response_variable: result
 ```
-
-Pelican's documentation for the schedule objects is incomplete, so check the response of a dry run, and then of a write to a single thermostat, before relying on it.
-

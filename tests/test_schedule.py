@@ -1,18 +1,10 @@
-"""Tests for planning writes to a thermostat's own schedule (fake data only)."""
+"""Tests for checking schedule and event settings (fake data only)."""
 
 from __future__ import annotations
 
 import pytest
 
-from custom_components.pelican.schedule import ScheduleError, mismatches, parse_time, plan, summarize
-
-
-def entry(day, idx, time, system="Auto", heat="66", cool="76"):
-    return {"dayOfWeek": day, "setTime": str(idx), "startTime": time, "system": system,
-            "heatSetting": heat, "coolSetting": cool}
-
-
-CURRENT = [entry("Monday", 1, "08:29"), entry("Monday", 2, "17:00", "Off", "55", "85"), entry("Monday", 3, "20:00", "Off")]
+from custom_components.pelican.schedule import ScheduleError, event_mismatches, event_values, parse_time
 
 
 def test_parse_time():
@@ -24,49 +16,17 @@ def test_parse_time():
         parse_time("25:00")
 
 
-def test_plan_sorts_numbers_and_deletes_leftovers():
-    ops = plan(CURRENT, {"Monday": [
-        {"time": "17:00", "system": "off"},
-        {"time": "7:45", "system": "auto", "heat": 68, "cool": 76},
-    ]})
-    assert ops == [
-        {"op": "set", "day": "Monday", "set_time": 1,
-         "values": {"startTime": "07:45", "system": "Auto", "heatSetting": 68, "coolSetting": 76}},
-        {"op": "set", "day": "Monday", "set_time": 2, "values": {"startTime": "17:00", "system": "Off"}},
-        {"op": "delete", "day": "Monday", "set_time": 3},
-    ]
+def test_event_values():
+    assert event_values({"system": "auto", "heat": 68.4, "cool": 76, "fan": None}) == {
+        "system": "Auto", "heatSetting": 68, "coolSetting": 76}
+    for bad in ({"system": "Warm"}, {}, {"system": "Auto", "heat": 70, "cool": 71}, {"system": "Heat", "fan": "fast"}):
+        with pytest.raises(ScheduleError):
+            event_values(bad)
 
 
-def test_plan_expands_groups_named_day_wins():
-    ops = plan([], {"weekdays": [{"time": "8:00", "system": "Auto"}], "Fri": [{"time": "9:00", "system": "Heat"}]})
-    days = [(o["day"], o["values"]["startTime"]) for o in ops]
-    assert days == [("Monday", "08:00"), ("Tuesday", "08:00"), ("Wednesday", "08:00"),
-                    ("Thursday", "08:00"), ("Friday", "09:00")]
-
-
-def test_plan_follows_zero_based_indexes():
-    ops = plan([entry("Sunday", 0, "08:00")], {"Sunday": [{"time": "9:00", "system": "Off"}]})
-    assert ops[0]["set_time"] == 0
-
-
-@pytest.mark.parametrize("bad", [
-    {"Moonday": [{"time": "8:00", "system": "Auto"}]},
-    {"Monday": [{"time": "8:00", "system": "Warm"}]},
-    {"Monday": [{"time": "8:00"}]},
-    {"Monday": [{"time": "8:00", "system": "Auto", "heat": 70, "cool": 71}]},
-    {"Monday": [{"time": "8:00", "system": "Auto"}, {"time": "08:00", "system": "Off"}]},
-    {"Monday": [{"time": f"{h}:00", "system": "Auto"} for h in range(13)]},
-])
-def test_plan_rejects_bad_schedules(bad):
-    with pytest.raises(ScheduleError):
-        plan([], bad)
-
-
-def test_summarize_and_verify():
-    assert summarize(CURRENT)["Monday"][0] == {"set_time": 1, "time": "08:29", "system": "Auto", "heat": "66", "cool": "76"}
-    ops = plan(CURRENT, {"Monday": [{"time": "8:29", "system": "Auto", "heat": 66, "cool": 76}]})
-    after_ok = [entry("Monday", 1, "8:29")]
-    assert mismatches(ops, after_ok) == []
-    after_bad = [entry("Monday", 1, "08:30"), entry("Monday", 2, "17:00", "Off")]
-    problems = mismatches(ops, after_bad)
-    assert any("startTime" in p for p in problems) and any("not deleted" in p for p in problems)
+def test_event_mismatches():
+    sent = {"eventId": "x", "title": "t", "startTime": "07:30:00", "endTime": "17:00:00", "system": "Auto", "heatSetting": 68}
+    got = {"eventId": "x", "startTime": "7:30", "endTime": "17:00:00", "system": "auto", "heatSetting": "68"}
+    assert event_mismatches(sent, got) == []
+    assert event_mismatches(sent, None) == ["the event is not in Pelican's list"]
+    assert event_mismatches(sent, {**got, "endTime": "16:00:00"}) == ["endTime is '16:00:00', expected '17:00:00'"]

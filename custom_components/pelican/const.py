@@ -122,20 +122,21 @@ ECONOMIZER_MIN_V = 2.0
 ECONOMIZER_MAX_V = 10.0
 
 
-# ThermostatSchedule fields (one entry per set time).
-SCHEDULE_ATTRS = [
+# ThermostatEvent fields (one-time events that override the recurring schedule).
+EVENT_ATTRS = [
     "name",
     "serialNo",
-    "dayOfWeek",
-    "setTime",
+    "eventId",
+    "title",
+    "startDate",
     "startTime",
+    "endTime",
     "system",
     "heatSetting",
     "coolSetting",
     "fan",
     "keypad",
-    "optimumStart",
-    "outsideVentilation",
+    "origin",
+    "editable",
 ]
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-MAX_SET_TIMES = 12

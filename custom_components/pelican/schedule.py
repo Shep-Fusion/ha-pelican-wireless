@@ -1,11 +1,11 @@
-"""Planning writes to a thermostat's own Pelican schedule (no Home Assistant imports, so it is easy to test)."""
+"""Checking and converting schedule and event settings (no Home Assistant imports, so it is easy to test)."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-from .const import DAYS, MAX_SET_TIMES
+from .const import DAYS
 
 DAY_GROUPS = {
     "daily": DAYS,
@@ -99,93 +99,29 @@ def normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def current_by_day(entries: list[dict[str, Any]]) -> dict[str, dict[int, dict[str, Any]]]:
-    """Pelican's entries -> {day: {setTime: entry}}."""
-    out: dict[str, dict[int, dict[str, Any]]] = {}
-    for e in entries:
-        day = next((d for d in DAYS if d.lower() == str(e.get("dayOfWeek", "")).strip().lower()), None)
-        try:
-            idx = int(str(e.get("setTime", "")).strip())
-        except ValueError:
-            continue
-        if day:
-            out.setdefault(day, {})[idx] = e
+def event_values(entry: dict[str, Any]) -> dict[str, Any]:
+    """Requested event settings -> Pelican ThermostatEvent attributes (without date, times or id)."""
+    out = normalize_entry({**entry, "time": entry.get("start", "00:00")})
+    out.pop("minutes")
     return out
 
 
-def index_base(entries: list[dict[str, Any]]) -> int:
-    """Pelican numbers set times from 1 (per its docs); follow 0 if the thermostat already uses it."""
-    idxs = [i for day in current_by_day(entries).values() for i in day]
-    return 0 if idxs and min(idxs) == 0 else 1
-
-
-def plan(current: list[dict[str, Any]], schedule: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """Operations that make the given days of the schedule match; other days are left alone.
-
-    Each day's set times are sorted by time and written to indexes base, base+1, ...;
-    indexes left over from a longer old day are deleted afterwards.
-    """
-    days = expand_days(schedule)
-    base = index_base(current)
-    existing = current_by_day(current)
-    ops: list[dict[str, Any]] = []
-    for day in DAYS:
-        if day not in days:
+def event_mismatches(sent: dict[str, Any], got: dict[str, Any] | None) -> list[str]:
+    """What Pelican's copy of an event got wrong compared with what was sent."""
+    if got is None:
+        return ["the event is not in Pelican's list"]
+    problems = []
+    for attr, want in sent.items():
+        if attr in ("eventId", "title"):
             continue
-        wanted = sorted((normalize_entry(e) for e in days[day]), key=lambda e: e["minutes"])
-        if len(wanted) > MAX_SET_TIMES:
-            raise ScheduleError(f"{day} has {len(wanted)} set times; Pelican allows {MAX_SET_TIMES}")
-        if len({e["minutes"] for e in wanted}) < len(wanted):
-            raise ScheduleError(f"{day} has two set times at the same time")
-        for n, e in enumerate(wanted):
-            values = {"startTime": fmt_time(e["minutes"])}
-            values.update({k: v for k, v in e.items() if k != "minutes"})
-            ops.append({"op": "set", "day": day, "set_time": base + n, "values": values})
-        for idx in sorted(existing.get(day, {})):
-            if idx >= base + len(wanted):
-                ops.append({"op": "delete", "day": day, "set_time": idx})
-    return ops
-
-
-def summarize(entries: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Pelican's entries -> {day: [{time, system, heat, cool, fan, keypad}, ...]} sorted by time."""
-    out: dict[str, list[dict[str, Any]]] = {}
-    for day, by_idx in current_by_day(entries).items():
-        rows = []
-        for idx in sorted(by_idx):
-            e = by_idx[idx]
-            row: dict[str, Any] = {"set_time": idx, "time": e.get("startTime", "")}
-            for field, attr in FIELDS.items():
-                if e.get(attr) not in (None, ""):
-                    row[field] = e[attr]
-            rows.append(row)
-        out[day] = rows
-    return {d: out[d] for d in DAYS if d in out}
-
-
-def mismatches(ops: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[str]:
-    """What the read-back schedule got wrong compared with the operations that were sent."""
-    got = current_by_day(after)
-    problems: list[str] = []
-    for op in ops:
-        entry = got.get(op["day"], {}).get(op["set_time"])
-        where = f"{op['day']} set time {op['set_time']}"
-        if op["op"] == "delete":
-            if entry is not None:
-                problems.append(f"{where} was not deleted")
-            continue
-        if entry is None:
-            problems.append(f"{where} is missing")
-            continue
-        for attr, want in op["values"].items():
-            have = entry.get(attr)
-            if attr == "startTime":
-                try:
-                    same = parse_time(have) == parse_time(want)
-                except ScheduleError:
-                    same = False
-            else:
-                same = str(have).strip().lower() == str(want).strip().lower()
-            if not same:
-                problems.append(f"{where}: {attr} is {have!r}, expected {want!r}")
+        have = got.get(attr)
+        if attr in ("startTime", "endTime"):
+            try:
+                same = parse_time(have) == parse_time(want)
+            except ScheduleError:
+                same = False
+        else:
+            same = str(have).strip().lower() == str(want).strip().lower()
+        if not same:
+            problems.append(f"{attr} is {have!r}, expected {want!r}")
     return problems
