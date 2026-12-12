@@ -5,9 +5,8 @@ Pelican one-time event per thermostat from a few minutes later until the chosen 
 don't undo the override in the meantime and Pelican ends it on time by itself. Pelican events
 can't cross midnight, so a longer override is booked as two events.
 
-Ending (or cancelling) puts each thermostat in a schedule group back on its group's current
-settings; other thermostats keep the override settings until their own schedule's next set
-time.
+When an event ends (or is deleted), Pelican puts each thermostat back on its own schedule's
+current settings by itself.
 """
 
 from __future__ import annotations
@@ -228,9 +227,11 @@ class OverrideManager:
                 self._end_timer()
                 self._end_timer = None
             active, self.active = self.active, None
-            if active:
-                if cancelled:
-                    await self._delete_events(active.get("events", []))
+            if active and cancelled:
+                # When an event ends or is deleted, Pelican puts the thermostat back on its
+                # schedule's current settings by itself. Groups are also re-applied directly, in
+                # case the override is ended before its events have started.
+                await self._delete_events(active.get("events", []))
                 await self._restore_groups()
             await self._save()
         self.coordinator.boost()
