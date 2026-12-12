@@ -155,8 +155,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 "eventId": eid,
                 "title": call.data["title"],
                 "startDate": day.isoformat(),
-                "startTime": fmt_time(start) + ":00",
-                "endTime": fmt_time(end) + ":00",
+                "startTime": fmt_time(start),  # HH:MM; Pelican misreads HH:MM:SS
+                "endTime": fmt_time(end),
                 **settings,
             }
             zone: dict[str, Any] = {"event_id": eid, "sent": values}
