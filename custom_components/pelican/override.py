@@ -1,7 +1,7 @@
 """Override all: one set of settings applied to every thermostat for a while.
 
 Applying sets every thermostat directly (so it takes effect within a poll) and also books a
-Pelican one-time event per thermostat until the chosen end, so the thermostats' schedules
+Pelican one-time event per thermostat from a few minutes later until the chosen end, so the thermostats' schedules
 don't undo the override in the meantime and Pelican ends it on time by itself. Pelican events
 can't cross midnight, so a longer override is booked as two events.
 
@@ -29,6 +29,10 @@ from .const import DOMAIN, OVERRIDE_DURATIONS, OVERRIDE_EVENT_PREFIX
 from .schedule import ScheduleError, fmt_time, group_settings
 
 _LOGGER = logging.getLogger(__name__)
+
+# Pelican ignores an event that starts within moments of being booked, so the events start a few
+# minutes later; the direct change covers the gap.
+EVENT_LEAD_MINUTES = 5
 
 DEFAULTS = {"system": "Heat", "heat": 68, "cool": 76, "fan": "Auto", "duration": "2 hours", "keypad": "Unchanged"}
 
@@ -179,7 +183,7 @@ class OverrideManager:
                     except PelicanError as err:
                         errors[serial] = str(err)
                         continue
-                    for day, a, b in event_spans(start, end):
+                    for day, a, b in event_spans(start + timedelta(minutes=EVENT_LEAD_MINUTES), end):
                         eid = f"{OVERRIDE_EVENT_PREFIX}{serial}-{day:%Y%m%d}-{a // 60:02d}{a % 60:02d}"
                         event = {
                             "eventId": eid,
