@@ -25,7 +25,9 @@ Pelican can't read schedules back, so Home Assistant keeps a copy of what it las
 
 ## Override all
 
-The **Override all thermostats** device sets every thermostat on the site to the same settings for a while: choose the mode, heat and cool settings, fan, keypads (unchanged, locked or unlocked) and duration (1–24 hours or until midnight), then press **Apply to ALL thermostats**. The settings are applied directly and also booked as Pelican events from a few minutes later until the end, so schedules don't undo them; Pelican ends the events itself, even if Home Assistant is down. When the override ends, each thermostat goes back to its own schedule. **End override** ends it within about two minutes. Setpoints are kept within each thermostat's own limits.
+The **Override all thermostats** device changes every thermostat at once, as if someone walked up to each one: choose the mode, heat and cool settings, fan and keypads (unchanged, locked or unlocked), then press **Apply to ALL thermostats**. The settings are pushed straight to every thermostat; nothing is booked, so each thermostat's own schedule takes over again at its next set time. Setpoints are kept within each thermostat's own limits. **Last override** shows what was pushed, when, and to how many thermostats.
+
+**Shelter in place (close outside air)** turns Outside Ventilation off on every thermostat, the setting Pelican's own Shelter-in-Place uses to close the outside air damper. Heating, cooling and the fan keep running. While it's on, Home Assistant turns ventilation off again on any thermostat a schedule switches back on. Turning it off puts each thermostat back on its own earlier setting. It only affects equipment Pelican controls.
 
 ## Schedules and events
 

@@ -150,7 +150,4 @@ SYSTEM_CHOICES = ["Auto", "Heat", "Cool", "Off"]
 FAN_CHOICES = ["Auto", "On"]
 
 # Override all.
-OVERRIDE_EVENT_PREFIX = "ha-ovr-"
-OVERRIDE_DURATIONS = {"1 hour": 1, "2 hours": 2, "3 hours": 3, "4 hours": 4, "8 hours": 8, "12 hours": 12, "24 hours": 24}
-OVERRIDE_DURATION_CHOICES = [*OVERRIDE_DURATIONS, "Until midnight"]
 KEYPAD_CHOICES = ["Unchanged", "Locked", "Unlocked"]
