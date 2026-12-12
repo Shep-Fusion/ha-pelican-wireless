@@ -158,7 +158,7 @@
       },
       "group": {
         "title": "Schedule group",
-        "description": "Home Assistant writes this group's week to a Pelican shared schedule called \"HA <name>\" and puts the thermostats on it. Pelican then runs it itself. Draw the hours in a schedule helper (Settings → Devices & services → Helpers → Create helper → Schedule): inside its blocks the thermostats use the occupied settings, outside them the unoccupied ones. A block can override the occupied settings with its own data, e.g. heat: 70.",
+        "description": "Home Assistant writes this group's week to a Pelican shared schedule called \"HA\" plus the group name and puts the thermostats on it. Pelican then runs it itself. Draw the hours in a schedule helper (Settings → Devices & services → Helpers → Create helper → Schedule): inside its blocks the thermostats use the occupied settings, outside them the unoccupied ones. A block can override the occupied settings with its own data, e.g. heat: 70.",
         "data": {
           "name": "Group name",
           "thermostats": "Thermostats",
