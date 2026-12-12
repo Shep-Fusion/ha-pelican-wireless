@@ -8,11 +8,13 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import UnitOfTemperature
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, FAN_CHOICES, KEYPAD_CHOICES, OVERRIDE_DURATION_CHOICES, SYSTEM_CHOICES
+from .const import DOMAIN, FAN_CHOICES, KEYPAD_CHOICES, SYSTEM_CHOICES
 from .override import OverrideManager
 
 
@@ -86,21 +88,10 @@ class OverrideApplyButton(_OverrideEntity, ButtonEntity):
         await self._manager.async_apply()
 
 
-class OverrideCancelButton(_OverrideEntity, ButtonEntity):
-    _attr_name = "End override"
-    _attr_icon = "mdi:calendar-refresh"
-
-    def __init__(self, manager: OverrideManager) -> None:
-        super().__init__(manager, "cancel")
-
-    async def async_press(self) -> None:
-        await self._manager.async_cancel()
-
-
 class OverrideStatusSensor(_OverrideEntity, SensorEntity):
-    """'Off', 'Applying…' or 'Active until 3:00 PM'."""
+    """What was last pushed to every thermostat, e.g. 'Heat 70° at 3:15 AM (22 of 22)'."""
 
-    _attr_name = "Override status"
+    _attr_name = "Last override"
     _attr_icon = "mdi:alert-octagon-outline"
 
     def __init__(self, manager: OverrideManager) -> None:
@@ -111,24 +102,48 @@ class OverrideStatusSensor(_OverrideEntity, SensorEntity):
         m = self._manager
         if m.busy:
             return "Applying…"
-        if m.is_active and m.end:
-            return f"Active until {m.end.strftime('%-I:%M %p').replace(':00 ', ' ')}" + (
-                "" if m.end.date() == m.end.now(m.end.tzinfo).date() else f" {m.end.strftime('%a')}"
-            )
-        return "Off"
+        if not m.last:
+            return "Never"
+        st = m.last.get("settings", {})
+        sp = {"Heat": f" {st.get('heat')}°", "Cool": f" {st.get('cool')}°", "Auto": f" {st.get('heat')}–{st.get('cool')}°"}.get(st.get("system"), "")
+        when = dt_util.parse_datetime(m.last["at"])
+        at = dt_util.as_local(when).strftime("%-I:%M %p %a") if when else ""
+        return f"{st.get('system')}{sp} at {at} ({m.last.get('count')} of {m.last.get('total')})"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        m = self._manager
-        active = m.active or {}
+        last = self._manager.last or {}
+        return {"at": last.get("at"), "settings": last.get("settings"), "refused": last.get("errors") or {}}
+
+
+class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
+    """On: outside ventilation off on every thermostat (closes the outside air damper)."""
+
+    _attr_name = "Shelter in place (close outside air)"
+    _attr_icon = "mdi:shield-home"
+
+    def __init__(self, manager: OverrideManager) -> None:
+        super().__init__(manager, "shelter")
+
+    @property
+    def is_on(self) -> bool:
+        return self._manager.shelter is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        sh = self._manager.shelter or {}
+        data = self._manager.coordinator.data or {}
         return {
-            "active": m.is_active,
-            "start": active.get("start"),
-            "end": active.get("end"),
-            "settings": active.get("settings"),
-            "thermostats_refused": len(active.get("errors") or {}),
-            "error": m.last_error,
+            "since": sh.get("since"),
+            "ventilation_on": [d.get("name") or s for s, d in data.items() if str(d.get("outsideVentilation", "")).lower() == "on"],
+            "refused": sh.get("failed") or [],
         }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._manager.async_set_shelter(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._manager.async_set_shelter(False)
 
 
 def override_entities(manager: OverrideManager, platform: str) -> list[Entity]:
@@ -136,7 +151,6 @@ def override_entities(manager: OverrideManager, platform: str) -> list[Entity]:
         return [
             OverrideSelect(manager, "system", "Override mode", SYSTEM_CHOICES, "mdi:thermostat"),
             OverrideSelect(manager, "fan", "Override fan", FAN_CHOICES, "mdi:fan"),
-            OverrideSelect(manager, "duration", "Override duration", OVERRIDE_DURATION_CHOICES, "mdi:timer-outline"),
             OverrideSelect(manager, "keypad", "Override keypads", KEYPAD_CHOICES, "mdi:dialpad"),
         ]
     if platform == "number":
@@ -145,7 +159,9 @@ def override_entities(manager: OverrideManager, platform: str) -> list[Entity]:
             OverrideNumber(manager, "cool", "Override cool setting", "mdi:snowflake"),
         ]
     if platform == "button":
-        return [OverrideApplyButton(manager), OverrideCancelButton(manager)]
+        return [OverrideApplyButton(manager)]
     if platform == "sensor":
         return [OverrideStatusSensor(manager)]
+    if platform == "switch":
+        return [ShelterInPlaceSwitch(manager)]
     return []

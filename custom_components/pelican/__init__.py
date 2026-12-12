@@ -24,6 +24,7 @@ PLATFORMS = [
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 
@@ -38,7 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     coordinator.groups = GroupManager(hass, entry, coordinator)
-    coordinator.override = OverrideManager(hass, entry, coordinator, coordinator.groups)
+    coordinator.override = OverrideManager(hass, entry, coordinator)
 
     # Rooftop units first, so each zone's device can name the unit that serves it.
     devices = dr.async_get(hass)
@@ -56,7 +57,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_setup_services(hass)
     await coordinator.groups.async_start()
     entry.async_on_unload(coordinator.groups.async_stop)
-    entry.async_on_unload(coordinator.override.async_stop)
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     return True
 

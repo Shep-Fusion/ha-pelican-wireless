@@ -24,6 +24,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import PelicanError
+from .override import clamp
 from .const import (
     CONF_FALLBACK,
     CONF_GROUPS,
@@ -65,8 +66,6 @@ class GroupManager:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._pending: CALLBACK_TYPE | None = None
         self._listeners: list[Callable[[], None]] = []
-        # Set by the override manager: while it returns True, pushes don't apply settings directly.
-        self.override_active: Callable[[], bool] = lambda: False
 
     @property
     def groups(self) -> list[dict[str, Any]]:
@@ -224,17 +223,17 @@ class GroupManager:
 
             # Put the group's thermostats on the schedule. Pelican doesn't apply a schedule's
             # current settings when a thermostat joins it (only at the next set time), so apply
-            # them directly too, unless an override is running.
+            # them directly too.
             now_settings = settings_at(days[today], _minute_now())
             apply_to = set(off_schedule) | (set(members) if today in changed_days else set())
             for serial in members:
                 values: dict[str, Any] = {}
                 if serial in off_schedule:
                     values["schedule"] = name
-                if serial in apply_to and not self.override_active():
+                if serial in apply_to:
                     values.update(now_settings)
                 if values:
-                    await api.set_attributes(serial, _clamp(data.get(serial, {}), values))
+                    await api.set_attributes(serial, clamp(data.get(serial, {}), values))
 
             for serial in removed:
                 if self.fallback:
@@ -294,20 +293,3 @@ class GroupManager:
 def _minute_now() -> int:
     now = dt_util.now()
     return now.hour * 60 + now.minute
-
-
-def _clamp(d: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
-    """Keep setpoints inside the thermostat's own limits, which Pelican enforces anyway."""
-    out = dict(values)
-    for attr, lo, hi in (
-        ("heatSetting", "minHeatSetting", "maxHeatSetting"),
-        ("coolSetting", "minCoolSetting", "maxCoolSetting"),
-    ):
-        if attr not in out:
-            continue
-        for limit, pick in ((lo, max), (hi, min)):
-            try:
-                out[attr] = pick(int(out[attr]), int(float(d[limit])))
-            except (KeyError, TypeError, ValueError):
-                pass
-    return out
