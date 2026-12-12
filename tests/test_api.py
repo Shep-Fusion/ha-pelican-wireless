@@ -270,10 +270,10 @@ async def test_events(api, fake):
     assert await api.get_events() == []
 
     fake.body = SET_OK
-    await api.set_event("AAAA1111", {"eventId": "x", "startTime": "07:30:00", "system": "Auto"})
+    await api.set_event("AAAA1111", {"eventId": "x", "startTime": "07:30", "system": "Auto"})
     q = fake.requests[-1]
     assert q["request"] == "set" and q["selection"] == "serialNo:AAAA1111;"
-    assert q["value"] == "eventId:x;startTime:07:30:00;system:Auto;"
+    assert q["value"] == "eventId:x;startTime:07:30;system:Auto;"
     await api.delete_event("x")
     assert fake.requests[-1]["selection"] == "eventId:x;" and fake.requests[-1]["value"] == "delete:Yes;"
 
