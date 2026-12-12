@@ -13,6 +13,20 @@ Unofficial custom integration for Pelican Wireless thermostats, using Pelican's 
 ## Install (HACS)
 HACS → ⋮ → Custom repositories → add this repo URL, type **Integration** → Download → restart Home Assistant → Settings → Devices & services → Add integration → **Pelican Wireless**.
 
+## Schedule groups
+
+Group thermostats and give each group a weekly schedule drawn in Home Assistant. Pelican then runs it itself, even when Home Assistant or the internet is down.
+
+1. Create a **schedule helper** for the group: Settings → Devices & services → Helpers → Create helper → Schedule. Draw the occupied hours (up to 6 blocks a day). A block can carry its own settings as data, e.g. `heat: 70`.
+2. Settings → Devices & services → Pelican Wireless → **Configure** → Add a schedule group: name, thermostats, the schedule helper, and the occupied and unoccupied settings (mode, heat, cool, fan). Groups can be renamed, edited and deleted there at any time; a thermostat can be in one group.
+3. Home Assistant writes the week to a Pelican **shared schedule** called `HA <group name>`, puts the group's thermostats on it and applies the current settings. Editing the schedule helper or the group pushes the change within a few minutes; only changed days are rewritten. Each group has a device with a **Schedule status** sensor (the week as written, last push, errors) and a **Push schedule now** button.
+
+Pelican can't read schedules back, so Home Assistant keeps a copy of what it last wrote. Under Configure → Settings you can name an existing Pelican schedule for thermostats taken out of a group; otherwise they stay on the group's schedule until changed.
+
+## Override all
+
+The **Override all thermostats** device sets every thermostat on the site to the same settings for a while: choose the mode, heat and cool settings, fan, keypads (unchanged, locked or unlocked) and duration (1–24 hours or until midnight), then press **Apply to ALL thermostats**. The settings are applied directly and also booked as Pelican events from a few minutes later until the end, so schedules don't undo them; Pelican ends the events itself, even if Home Assistant is down. When the override ends, each thermostat goes back to its own schedule. **End override** ends it within about two minutes. Setpoints are kept within each thermostat's own limits.
+
 ## Schedules and events
 
 Pelican's API can write a thermostat's recurring schedule but cannot read it back, so Home Assistant manages comfort periods as **one-time events** instead. Pelican stores and runs events itself, even when Home Assistant or the internet is down, and they can be read back to check and deleted. Outside an event a thermostat follows its normal Pelican schedule, which stays as the fallback.

@@ -131,5 +131,78 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Pelican Wireless",
+        "menu_options": {
+          "add_group": "Add a schedule group",
+          "edit_group": "Edit a schedule group",
+          "delete_group": "Delete schedule groups",
+          "settings": "Settings"
+        }
+      },
+      "edit_group": {
+        "title": "Edit a schedule group",
+        "data": {
+          "group": "Group"
+        }
+      },
+      "delete_group": {
+        "title": "Delete schedule groups",
+        "description": "Their thermostats move to the schedule set under Settings, if any. A group's Pelican schedule is deleted once no thermostat uses it.",
+        "data": {
+          "groups": "Groups"
+        }
+      },
+      "group": {
+        "title": "Schedule group",
+        "description": "Home Assistant writes this group's week to a Pelican shared schedule called \"HA\" plus the group name and puts the thermostats on it. Pelican then runs it itself. Draw the hours in a schedule helper (Settings → Devices & services → Helpers → Create helper → Schedule): inside its blocks the thermostats use the occupied settings, outside them the unoccupied ones. A block can override the occupied settings with its own data, e.g. heat: 70.",
+        "data": {
+          "name": "Group name",
+          "thermostats": "Thermostats",
+          "schedule_entity": "Schedule helper"
+        },
+        "data_description": {
+          "schedule_entity": "Leave empty to set up the group first and add the schedule later. Up to 6 blocks a day."
+        },
+        "sections": {
+          "occupied": {
+            "name": "Occupied (inside the schedule's blocks)",
+            "data": {
+              "system": "Mode",
+              "heat": "Heat setting",
+              "cool": "Cool setting",
+              "fan": "Fan"
+            }
+          },
+          "unoccupied": {
+            "name": "Unoccupied (outside the blocks)",
+            "data": {
+              "system": "Mode",
+              "heat": "Heat setting",
+              "cool": "Cool setting",
+              "fan": "Fan"
+            }
+          }
+        }
+      },
+      "settings": {
+        "title": "Settings",
+        "data": {
+          "fallback_schedule": "Schedule for thermostats taken out of a group"
+        },
+        "data_description": {
+          "fallback_schedule": "The name of an existing Pelican shared schedule, exactly as the Pelican app shows it. Leave empty to leave such thermostats on the group's schedule until you change them."
+        }
+      }
+    },
+    "error": {
+      "name_required": "Give the group a name.",
+      "name_taken": "Another group already has this name.",
+      "thermostat_taken": "These thermostats are already in another group: {taken}",
+      "deadband": "In Auto mode the cool setting must be at least 2° above the heat setting."
+    }
   }
 }

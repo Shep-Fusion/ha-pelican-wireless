@@ -37,6 +37,9 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECONDS),
         )
         self.api = api
+        # Set up in __init__: schedule groups and the Override all control.
+        self.groups: Any = None
+        self.override: Any = None
         self.site = site
         self.attrs: list[str] = READ_ATTRS + EXTRA_ATTRS
         self._discovered = False

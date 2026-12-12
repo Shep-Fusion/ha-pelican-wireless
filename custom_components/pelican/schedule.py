@@ -125,3 +125,125 @@ def event_mismatches(sent: dict[str, Any], got: dict[str, Any] | None) -> list[s
         if not same:
             problems.append(f"{attr} is {have!r}, expected {want!r}")
     return problems
+
+
+# ---------------------------------------------------------------------------
+# Schedule groups: a Home Assistant schedule helper's weekly blocks -> Pelican set times.
+
+MAX_SET_TIMES = 12  # Pelican allows up to 12 set times a day
+HA_DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]  # same order as DAYS
+
+
+def group_settings(settings: dict[str, Any], label: str) -> dict[str, Any]:
+    """{'system': 'Auto', 'heat': 68, 'cool': 74, 'fan': 'Auto'} -> Pelican attributes, checked."""
+    try:
+        out = normalize_entry({**settings, "time": "00:00"})
+    except ScheduleError as err:
+        raise ScheduleError(f"{label}: {err}") from err
+    out.pop("minutes")
+    out.pop("keypad", None)
+    return out
+
+
+def _block_minutes(value: Any) -> int:
+    """A block's from/to: a time object (from the schedule helper; time.max is 24:00) or text."""
+    if hasattr(value, "hour") and hasattr(value, "minute"):
+        if (value.hour, value.minute) == (23, 59) and getattr(value, "second", 0) == 59:
+            return 24 * 60
+        return value.hour * 60 + value.minute
+    text = str(value).strip()
+    if text.startswith("24:00"):
+        return 24 * 60
+    return parse_time(text)
+
+
+def day_set_times(
+    blocks: list[dict[str, Any]], occupied: dict[str, Any], unoccupied: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """One day's schedule-helper blocks -> Pelican set times [{'minutes', attr: value}], in order.
+
+    A block starts the occupied settings (a block's own data, such as heat: 70, overrides them for
+    that block) and its end starts the unoccupied settings. Every day starts with a set time at
+    midnight, so each day stands on its own whatever the day before did.
+    """
+    spans = []
+    for b in blocks:
+        start, end = _block_minutes(b.get("from")), _block_minutes(b.get("to"))
+        if end <= start:
+            raise ScheduleError(f"A block from {b.get('from')} to {b.get('to')} ends before it starts")
+        data = b.get("data") or {}
+        settings = group_settings({**_plain(occupied), **_plain(data)}, f"Block {b.get('from')}–{b.get('to')}") if data else occupied
+        spans.append((start, end, settings))
+    spans.sort(key=lambda s: s[0])
+    points: list[tuple[int, dict[str, Any]]] = []
+
+    def add(minute: int, settings: dict[str, Any]) -> None:
+        if points and points[-1][0] == minute:
+            points[-1] = (minute, settings)
+        elif not points or points[-1][1] != settings:
+            points.append((minute, settings))
+
+    if not spans or spans[0][0] > 0:
+        add(0, unoccupied)
+    for i, (start, end, settings) in enumerate(spans):
+        if points and start < points[-1][0]:
+            raise ScheduleError("Two blocks overlap")
+        add(start, settings)
+        next_start = spans[i + 1][0] if i + 1 < len(spans) else None
+        if end < 24 * 60 and next_start != end:
+            add(end, unoccupied)
+    if len(points) > MAX_SET_TIMES:
+        raise ScheduleError(
+            f"{len(points)} changes in one day; Pelican allows {MAX_SET_TIMES} (at most 6 blocks a day)"
+        )
+    return [{"minutes": m, **s} for m, s in points]
+
+
+def _plain(settings: dict[str, Any]) -> dict[str, Any]:
+    """Pelican attribute names back to field names, so block data and group settings can be merged."""
+    reverse = {v: k for k, v in FIELDS.items()}
+    return {reverse.get(k, k): v for k, v in settings.items() if reverse.get(k, k) in FIELDS}
+
+
+def week_set_times(
+    week: dict[str, list[dict[str, Any]]], occupied: dict[str, Any], unoccupied: dict[str, Any]
+) -> dict[str, list[dict[str, Any]]]:
+    """A schedule helper's week ({'monday': [blocks], ...}) -> {Pelican day name: set times}."""
+    out = {}
+    for ha_day, day in zip(HA_DAYS, DAYS):
+        try:
+            out[day] = day_set_times(week.get(ha_day) or [], occupied, unoccupied)
+        except ScheduleError as err:
+            raise ScheduleError(f"{day}: {err}") from err
+    return out
+
+
+def settings_at(set_times: list[dict[str, Any]], minute: int) -> dict[str, Any]:
+    """The settings in force at a minute of the day."""
+    current = set_times[0]
+    for st in set_times:
+        if st["minutes"] <= minute:
+            current = st
+    return {k: v for k, v in current.items() if k != "minutes"}
+
+
+def set_time_value(st: dict[str, Any]) -> str:
+    """One set time as Pelican's value string: 'startTime:07:00;system:Auto;heatSetting:68;...'."""
+    parts = [f"startTime:{fmt_time(st['minutes'])}"]
+    parts += [f"{k}:{v}" for k, v in st.items() if k != "minutes"]
+    return "".join(p + ";" for p in parts)
+
+
+def describe_day(set_times: list[dict[str, Any]]) -> str:
+    """'00:00 Off · 07:00 Auto 68–74 · 17:30 Off' for status attributes."""
+    out = []
+    for st in set_times:
+        text = f"{fmt_time(st['minutes'])} {st.get('system', '')}"
+        if st.get("system") in ("Auto",) and "heatSetting" in st and "coolSetting" in st:
+            text += f" {st['heatSetting']}–{st['coolSetting']}"
+        elif st.get("system") == "Heat" and "heatSetting" in st:
+            text += f" {st['heatSetting']}"
+        elif st.get("system") == "Cool" and "coolSetting" in st:
+            text += f" {st['coolSetting']}"
+        out.append(text)
+    return " · ".join(out)

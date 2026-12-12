@@ -9,12 +9,22 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi
-from .const import CONF_SITE
+from .const import CONF_GROUPS, CONF_SITE, DOMAIN
 from .coordinator import PelicanCoordinator
 from .entity import controller_device_info
+from .groups import GroupManager
+from .override import OverrideManager
 from .services import async_setup_services
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.LOCK, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CLIMATE,
+    Platform.LOCK,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -27,15 +37,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = PelicanCoordinator(hass, api, entry.data[CONF_SITE])
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    coordinator.groups = GroupManager(hass, entry, coordinator)
+    coordinator.override = OverrideManager(hass, entry, coordinator, coordinator.groups)
 
     # Rooftop units first, so each zone's device can name the unit that serves it.
     devices = dr.async_get(hass)
     for serial, c in coordinator.controllers.items():
         devices.async_get_or_create(config_entry_id=entry.entry_id, **controller_device_info(serial, c))
 
+    # Devices of schedule groups that were deleted.
+    group_ids = {f"group_{g['id']}" for g in entry.options.get(CONF_GROUPS, [])}
+    for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
+        if any(d == DOMAIN and i.startswith("group_") and i not in group_ids for d, i in device.identifiers):
+            devices.async_remove_device(device.id)
+
+    await coordinator.override.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_setup_services(hass)
+    await coordinator.groups.async_start()
+    entry.async_on_unload(coordinator.groups.async_stop)
+    entry.async_on_unload(coordinator.override.async_stop)
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
     return True
+
+
+async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Groups changed under Configure: reload, which pushes what changed to Pelican."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
