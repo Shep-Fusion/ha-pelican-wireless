@@ -45,6 +45,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._discovered = False
         # Zone controllers (rooftop units), refreshed with every poll: {serialNo: {attr: value}}.
         self.controllers: dict[str, dict[str, Any]] = {}
+        # Device-registry ids of the zone controllers' devices, so zones can link to them.
+        self.controller_device_ids: dict[str, str] = {}
         self._controller_error_logged = False
         # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
         self.devices: dict[str, dict[str, Any]] = {}

@@ -121,7 +121,7 @@ def thermostat_device_info(coordinator: PelicanCoordinator, serial: str) -> Devi
         model=d.get("modelNo") or None,
         sw_version=d.get("version") or None,
         serial_number=serial,
-        via_device=(DOMAIN, controller) if isinstance(controller, str) and controller in coordinator.controllers else None,
+        via_device_id=coordinator.controller_device_ids.get(controller) if isinstance(controller, str) else None,
     )
 
 
