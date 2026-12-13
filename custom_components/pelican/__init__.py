@@ -44,7 +44,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Rooftop units first, so each zone's device can name the unit that serves it.
     devices = dr.async_get(hass)
     for serial, c in coordinator.controllers.items():
-        devices.async_get_or_create(config_entry_id=entry.entry_id, **controller_device_info(serial, c))
+        device = devices.async_get_or_create_from_info(
+            config_entry_id=entry.entry_id, device_info=controller_device_info(serial, c)
+        )
+        coordinator.controller_device_ids[serial] = device.id
 
     # Devices of schedule groups that were deleted.
     group_ids = {f"group_{g['id']}" for g in entry.options.get(CONF_GROUPS, [])}
