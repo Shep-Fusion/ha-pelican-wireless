@@ -290,3 +290,10 @@ async def test_set_raw(api, fake):
     assert await api.set_raw("SharedSchedule", "name:Test;", "scheduleRepeat:Weekly;") == "Updated"
     q = fake.requests[-1]
     assert (q["request"], q["object"], q["selection"], q["value"]) == ("set", "SharedSchedule", "name:Test;", "scheduleRepeat:Weekly;")
+
+
+def test_errors_mask_the_password():
+    from custom_components.pelican.api import PelicanApi
+
+    api = PelicanApi(None, "site", "user@example.com", "S3cret!pw")
+    assert "S3cret!pw" not in api._mask("Invalid login S3cret!pw for user@example.com")

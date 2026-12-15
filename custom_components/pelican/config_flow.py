@@ -12,11 +12,13 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import CONF_FALLBACK, CONF_GROUPS, CONF_SITE, DOMAIN, FAN_CHOICES, SYSTEM_CHOICES
+from .schedule import ScheduleError, group_settings, week_set_times
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -192,7 +194,7 @@ class PelicanOptionsFlow(OptionsFlow):
         current = next((g for g in self.groups if g["id"] == self._editing), None)
         thermostats = self._thermostats()
         errors: dict[str, str] = {}
-        placeholders = {"taken": ""}
+        placeholders = {"taken": "", "error": ""}
         if user_input is not None:
             name = user_input["name"].strip()
             others = [g for g in self.groups if g["id"] != self._editing]
@@ -207,8 +209,9 @@ class PelicanOptionsFlow(OptionsFlow):
             elif clash:
                 errors["thermostats"] = "thermostat_taken"
                 placeholders["taken"] = ", ".join(clash)
-            elif any(s["system"] == "Auto" and s["cool"] - s["heat"] < 2 for s in (occupied, unoccupied)):
-                errors["base"] = "deadband"
+            elif problem := await self._check_group(user_input.get("schedule_entity"), occupied, unoccupied):
+                errors["base"] = "invalid_settings"
+                placeholders["error"] = problem
             else:
                 group = {
                     "id": self._editing or uuid.uuid4().hex[:8],
@@ -245,6 +248,30 @@ class PelicanOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="group", data_schema=vol.Schema(schema), errors=errors, description_placeholders=placeholders
         )
+
+    async def _check_group(
+        self, entity_id: str | None, occupied: dict[str, Any], unoccupied: dict[str, Any]
+    ) -> str | None:
+        """The same checks the group's sync makes, so a form that saves also pushes."""
+        try:
+            occ = group_settings(occupied, "Occupied settings")
+            unocc = group_settings(unoccupied, "Unoccupied settings")
+            if not entity_id:
+                return None
+            if self.hass.states.get(entity_id) is None:
+                return f"The schedule helper {entity_id} doesn't exist"
+            try:
+                resp = await self.hass.services.async_call(
+                    "schedule", "get_schedule", {"entity_id": entity_id}, blocking=True, return_response=True
+                )
+            except HomeAssistantError as err:
+                return f"Couldn't read the schedule helper {entity_id}: {err}"
+            week = (resp or {}).get(entity_id)
+            if isinstance(week, dict):
+                week_set_times(week, occ, unocc)
+        except ScheduleError as err:
+            return str(err)
+        return None
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:

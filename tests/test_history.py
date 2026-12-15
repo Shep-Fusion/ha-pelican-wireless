@@ -118,3 +118,13 @@ async def test_run_query_errors(influx):
         with pytest.raises(HistoryError, match="Only SELECT"):
             await run_query(session, conn, "DROP DATABASE HomeAssistant")
     assert len(seen) == 2  # the refused query never reached the server
+
+
+async def test_run_query_size_cap(influx, monkeypatch):
+    conn, _ = influx
+    import custom_components.pelican.history as history
+
+    monkeypatch.setattr(history, "MAX_RESPONSE_BYTES", 50)  # the test answer is larger than this
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(HistoryError, match="narrow the query"):
+            await run_query(session, conn, "SHOW MEASUREMENTS")

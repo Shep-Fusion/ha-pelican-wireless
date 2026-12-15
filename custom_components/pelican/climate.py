@@ -15,7 +15,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import PelicanError
@@ -36,6 +36,9 @@ def _num(value: str | None) -> float | None:
         return float(value) if value not in (None, "") else None
     except (TypeError, ValueError):
         return None
+
+
+AUTO_MIN_GAP = 2  # Pelican's minimum gap between heat and cool settings in Auto
 
 
 class PelicanThermostat(PelicanEntity, ClimateEntity):
@@ -146,12 +149,36 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
             values["heatSetting"] = round(kwargs[ATTR_TARGET_TEMP_LOW])
         if ATTR_TARGET_TEMP_HIGH in kwargs:
             values["coolSetting"] = round(kwargs[ATTR_TARGET_TEMP_HIGH])
+        mode = kwargs.get("hvac_mode", self.hvac_mode)
         if ATTR_TEMPERATURE in kwargs:
+            if mode == HVACMode.HEAT_COOL and not values.keys() & {"heatSetting", "coolSetting"}:
+                raise ServiceValidationError(
+                    "In Auto mode give a low (heat) and a high (cool) target, not a single temperature"
+                )
             temp = round(kwargs[ATTR_TEMPERATURE])
-            mode = kwargs.get("hvac_mode", self.hvac_mode)
             values["coolSetting" if mode == HVACMode.COOL else "heatSetting"] = temp
+        self._check_setpoints(values, mode)
         if values:
             await self._set(values)
+
+    def _check_setpoints(self, values: dict[str, Any], mode: HVACMode | None) -> None:
+        """Each setting within this thermostat's own limits, and in Auto heat at least 2° below cool."""
+        for key, low, high, label in (
+            ("heatSetting", "minHeatSetting", "maxHeatSetting", "Heat"),
+            ("coolSetting", "minCoolSetting", "maxCoolSetting", "Cool"),
+        ):
+            if key not in values:
+                continue
+            lo, hi = self._limit(low, 45), self._limit(high, 95)
+            if not lo <= values[key] <= hi:
+                raise ServiceValidationError(f"{label} setting {values[key]}° is outside this thermostat's limits ({lo:g}–{hi:g}°)")
+        if mode == HVACMode.HEAT_COOL:
+            heat = values.get("heatSetting", _num(self._d.get("heatSetting")))
+            cool = values.get("coolSetting", _num(self._d.get("coolSetting")))
+            if heat is not None and cool is not None and cool - heat < AUTO_MIN_GAP:
+                raise ServiceValidationError(
+                    f"In Auto mode the cool setting ({cool:g}°) must be at least {AUTO_MIN_GAP}° above the heat setting ({heat:g}°)"
+                )
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         await self._set({"system": HA_TO_MODE[hvac_mode]})

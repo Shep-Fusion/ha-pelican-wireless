@@ -82,6 +82,10 @@ delete_event:
         date:
 api_get:
   fields:
+    site:
+      example: mysite
+      selector:
+        text:
     object:
       required: true
       example: ThermostatEvent
@@ -97,6 +101,10 @@ api_get:
         text:
 api_set:
   fields:
+    site:
+      example: mysite
+      selector:
+        text:
     object:
       required: true
       example: SharedSchedule

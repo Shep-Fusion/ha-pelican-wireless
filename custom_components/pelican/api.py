@@ -22,6 +22,15 @@ class PelicanAuthError(PelicanError):
     """Bad credentials."""
 
 
+class PelicanConnectionError(PelicanError):
+    """Pelican couldn't be reached or answered with a server error: worth retrying as is."""
+
+
+# Words in Pelican's message that mean the login itself was refused. Deliberately not a bare
+# "auth": "Not authorized for <object>" is a refusal of one object, not of the login.
+_LOGIN_WORDS = ("password", "username", "login", "log in", "authenticat", "credential")
+
+
 class PelicanApi:
     """Talks to https://<site>.officeclimatecontrol.net/api.cgi."""
 
@@ -32,13 +41,17 @@ class PelicanApi:
         self._username = username
         self._password = password
 
+    def _mask(self, text: str) -> str:
+        """The text with the password and username replaced, so it is safe in logs and errors."""
+        for secret in (self._password, self._username):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
     def _snippet(self, text: str) -> str:
         """Short, single-line excerpt of a response body, with credentials masked."""
         plain = " ".join(re.sub(r"<[^>]*>", " ", text).split())
-        for secret in (self._password, self._username):
-            if secret:
-                plain = plain.replace(secret, "***")
-        return plain[:200] or "(empty response)"
+        return self._mask(plain)[:200] or "(empty response)"
 
     async def _request(self, params: dict[str, str]) -> ET.Element:
         query = {"username": self._username, "password": self._password, **params}
@@ -48,24 +61,27 @@ class PelicanApi:
                 status = resp.status
                 text = await resp.text(errors="replace")
         except TimeoutError as err:
-            raise PelicanError(f"Timed out connecting to {self._host}") from err
+            raise PelicanConnectionError(f"Timed out connecting to {self._host}") from err
         except aiohttp.ClientError as err:
-            raise PelicanError(f"Could not connect to {self._host} ({type(err).__name__})") from err
+            raise PelicanConnectionError(f"Could not connect to {self._host} ({type(err).__name__})") from err
 
         try:
             root = ET.fromstring(text)
         except ET.ParseError as err:
+            # Not Pelican's API answering (a server error page, a proxy, maintenance): transient.
             if status >= 400:
-                raise PelicanError(f"HTTP {status} from {self._host}: {self._snippet(text)}") from err
-            raise PelicanError(f"Unexpected (non-XML) response from Pelican: {self._snippet(text)}") from err
+                raise PelicanConnectionError(f"HTTP {status} from {self._host}: {self._snippet(text)}") from err
+            raise PelicanConnectionError(f"Unexpected (non-XML) response from Pelican: {self._snippet(text)}") from err
 
         success = (root.findtext("success") or "0").strip()
-        message = (root.findtext("message") or "").strip()
+        message = self._mask(" ".join((root.findtext("message") or "").split()))[:300]
         if status >= 400 or success != "1":
             _LOGGER.debug("Pelican request %s failed (HTTP %s): %s", params.get("request"), status, message)
-            if any(w in message.lower() for w in ("password", "username", "login", "auth")):
+            if any(w in message.lower() for w in _LOGIN_WORDS):
                 raise PelicanAuthError(message)
             detail = message or self._snippet(text)
+            if status >= 500:
+                raise PelicanConnectionError(f"HTTP {status} from {self._host}: {detail}")
             raise PelicanError(f"HTTP {status} from {self._host}: {detail}" if status >= 400 else detail)
         return root
 

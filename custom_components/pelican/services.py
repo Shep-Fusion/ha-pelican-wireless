@@ -59,6 +59,7 @@ DELETE_EVENT_SCHEMA = vol.Schema(
 )
 API_GET_SCHEMA = vol.Schema(
     {
+        vol.Optional("site"): cv.string,
         vol.Required("object"): cv.string,
         vol.Optional("selection", default=""): cv.string,
         vol.Optional("value", default=""): cv.string,
@@ -67,6 +68,7 @@ API_GET_SCHEMA = vol.Schema(
 
 API_SET_SCHEMA = vol.Schema(
     {
+        vol.Optional("site"): cv.string,
         vol.Required("object"): cv.string,
         vol.Required("selection"): cv.string,
         vol.Required("value"): cv.string,
@@ -100,32 +102,49 @@ def event_id(serial: str, day: date, start_minutes: int) -> str:
     return f"ha-{serial}-{day:%Y%m%d}-{start_minutes // 60:02d}{start_minutes % 60:02d}"
 
 
+def _entries(hass: HomeAssistant) -> list[Any]:
+    return [e for e in hass.config_entries.async_entries(DOMAIN) if getattr(e, "runtime_data", None) is not None]
+
+
 def _coordinators(hass: HomeAssistant) -> list[Any]:
-    return [
-        e.runtime_data
-        for e in hass.config_entries.async_entries(DOMAIN)
-        if getattr(e, "runtime_data", None) is not None
-    ]
+    return [e.runtime_data for e in _entries(hass)]
 
 
-def _api(hass: HomeAssistant) -> Any:
-    coordinators = _coordinators(hass)
-    if not coordinators:
+def _site_name(entry: Any) -> str:
+    return str(getattr(getattr(entry, "runtime_data", None), "site", "") or getattr(entry, "title", "") or entry.entry_id)
+
+
+def _api(hass: HomeAssistant, site: str | None = None) -> Any:
+    """The API of the site asked for; with no site, the only one (more than one must be named)."""
+    entries = _entries(hass)
+    if not entries:
         raise ServiceValidationError("Pelican Wireless is not loaded")
-    return coordinators[0].api
+    if site:
+        wanted = site.strip().lower()
+        for e in entries:
+            if wanted in (e.entry_id.lower(), _site_name(e).lower(), str(getattr(e, "title", "")).lower()):
+                return e.runtime_data.api
+        raise ServiceValidationError(f"No Pelican site {site}; loaded: {', '.join(_site_name(e) for e in entries)}")
+    if len(entries) > 1:
+        raise ServiceValidationError(
+            f"More than one Pelican site is loaded; say which with site ({', '.join(_site_name(e) for e in entries)})"
+        )
+    return entries[0].runtime_data.api
 
 
 def _resolve(hass: HomeAssistant, entity_ids: list[str]) -> list[tuple[str, Any, str]]:
-    """climate entity ids -> (entity_id, coordinator, serial)."""
+    """climate entity ids -> (entity_id, coordinator, serial), the coordinator of the site the entity belongs to."""
     registry = er.async_get(hass)
+    entries = {e.entry_id: e for e in _entries(hass)}
     out = []
     for entity_id in entity_ids:
         entry = registry.async_get(entity_id)
         if entry is None or entry.platform != DOMAIN or entry.domain != "climate":
             raise ServiceValidationError(f"{entity_id} is not a Pelican thermostat")
         serial = entry.unique_id.removeprefix("pelican_")
-        coordinator = next((c for c in _coordinators(hass) if serial in (c.data or {})), None)
-        if coordinator is None:
+        owner = entries.get(getattr(entry, "config_entry_id", None))
+        coordinator = owner.runtime_data if owner is not None else None
+        if coordinator is None or serial not in (coordinator.data or {}):
             raise ServiceValidationError(f"{entity_id} is not loaded")
         out.append((entity_id, coordinator, serial))
     return out
@@ -147,19 +166,32 @@ async def _events(api: Any, selection: str = "") -> list[dict[str, Any]]:
         raise HomeAssistantError(f"Pelican refused to list events: {err}") from err
 
 
+def _raise_unless_returned(call: ServiceCall, failures: dict[str, Any]) -> None:
+    """An automation that doesn't ask for the response still has to see a failure."""
+    failures = {k: v for k, v in failures.items() if v}
+    if failures and not getattr(call, "return_response", True):
+        raise HomeAssistantError(
+            "Pelican refused: " + "; ".join(f"{k}: {v}" for k, v in failures.items())
+        )
+
+
 def async_setup_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_GET_EVENTS):
         return
 
     async def get_events(call: ServiceCall) -> ServiceResponse:
-        api = _api(hass)
         names = _serial_to_entity(hass)
+        items = []
         if call.data.get("entity_id"):
-            items = []
             for _, coordinator, serial in _resolve(hass, call.data["entity_id"]):
-                items += await _events(coordinator.api, f"serialNo:{serial};")
+                for item in await _events(coordinator.api, f"serialNo:{serial};"):
+                    items.append({**item, "site": coordinator.site})
         else:
-            items = await _events(api)
+            if not _entries(hass):
+                raise ServiceValidationError("Pelican Wireless is not loaded")
+            for coordinator in _coordinators(hass):
+                for item in await _events(coordinator.api):
+                    items.append({**item, "site": coordinator.site})
         for item in items:
             item["entity_id"] = names.get(str(item.get("serialNo", "")))
         return {"count": len(items), "events": items}
@@ -209,12 +241,33 @@ def async_setup_services(hass: HomeAssistant) -> None:
             if not zone["verified"]:
                 _LOGGER.warning("Pelican event %s for %s did not check out: %s", eid, entity_id, zone["problems"])
             result[entity_id] = zone
+        _raise_unless_returned(call, {k: z.get("error") for k, z in result.items() if z.get("written") is False})
         return result
 
     async def delete_event(call: ServiceCall) -> ServiceResponse:
-        api = _api(hass)
-        ids: list[str] = list(call.data.get("event_id", []))
+        # Every event is deleted and checked on the site it belongs to.
+        targets: dict[str, Any] = {}  # event id -> the coordinator of its site
         errors: dict[str, str] = {}
+        explicit: list[str] = list(call.data.get("event_id", []))
+        if explicit:
+            coordinators = _coordinators(hass)
+            if not coordinators:
+                raise ServiceValidationError("Pelican Wireless is not loaded")
+            if len(coordinators) == 1:
+                targets.update({eid: coordinators[0] for eid in explicit})
+            else:
+                for coordinator in coordinators:  # find which site has each event
+                    try:
+                        have = {str(e.get("eventId", "")) for e in await _events(coordinator.api)}
+                    except HomeAssistantError as err:
+                        errors[coordinator.site] = str(err)
+                        continue
+                    for eid in explicit:
+                        if eid in have:
+                            targets.setdefault(eid, coordinator)
+                for eid in explicit:
+                    if eid not in targets:
+                        errors[eid] = "Not found on any Pelican site"
         if call.data.get("entity_id"):
             day: date | None = call.data.get("date")
             for entity_id, coordinator, serial in _resolve(hass, call.data["entity_id"]):
@@ -223,39 +276,51 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 except HomeAssistantError as err:
                     errors[entity_id] = str(err)
                     continue
+                # Only Home Assistant's own events for this thermostat, never ones made in the Pelican app.
+                prefix = f"ha-{serial}-" + (f"{day:%Y%m%d}-" if day is not None else "")
                 for e in found:
                     eid = str(e.get("eventId", ""))
-                    if not eid.startswith("ha-"):
-                        continue  # only Home Assistant's own events, never ones made in the Pelican app
-                    if day is None or eid.split("-")[2:3] == [f"{day:%Y%m%d}"]:
-                        ids.append(eid)
-        if not ids:
+                    if eid.startswith(prefix):
+                        targets.setdefault(eid, coordinator)
+        if not targets:
+            _raise_unless_returned(call, errors)
             return {"deleted": [], "remaining": [], "errors": errors}
-        for eid in ids:
+        sites: dict[int, Any] = {}
+        for eid, coordinator in targets.items():
+            sites[id(coordinator)] = coordinator
             try:
-                await api.delete_event(eid)
+                await coordinator.api.delete_event(eid)
             except PelicanError as err:
                 errors[eid] = str(err)
-        try:
-            left = {str(e.get("eventId")) for e in await _events(api)}
-        except HomeAssistantError as err:
+        left: set[str] = set()
+        check_errors: dict[str, str] = {}
+        for coordinator in sites.values():
+            try:
+                left |= {str(e.get("eventId")) for e in await _events(coordinator.api)}
+            except HomeAssistantError as err:
+                check_errors[coordinator.site] = str(err)
+        ids = list(targets)
+        if check_errors:
             # The deletes were sent; only the check failed.
+            _raise_unless_returned(call, errors)
             return {
                 "deleted": None,
                 "sent": [i for i in ids if i not in errors],
                 "remaining": None,
                 "errors": errors,
-                "check_error": f"Couldn't list events afterwards to check: {err}",
+                "check_error": "Couldn't list events afterwards to check: " + "; ".join(check_errors.values()),
             }
-        return {
+        result = {
             "deleted": [i for i in ids if i not in left and i not in errors],
             "remaining": [i for i in ids if i in left],
             "errors": errors,
         }
+        _raise_unless_returned(call, {**errors, **{i: "Still there after the delete" for i in result["remaining"] if i not in errors}})
+        return result
 
     async def api_get(call: ServiceCall) -> ServiceResponse:
         try:
-            items = await _api(hass).get_raw(call.data["object"], call.data["selection"], call.data["value"])
+            items = await _api(hass, call.data.get("site")).get_raw(call.data["object"], call.data["selection"], call.data["value"])
         except PelicanError as err:
             raise HomeAssistantError(f"Pelican refused the request: {err}") from err
         return {"count": len(items), "items": items}
@@ -264,7 +329,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         obj, selection, value = call.data["object"], call.data["selection"], call.data["value"]
         _LOGGER.warning("Raw Pelican set request: object=%s selection=%s value=%s", obj, selection, value)
         try:
-            message = await _api(hass).set_raw(obj, selection, value)
+            message = await _api(hass, call.data.get("site")).set_raw(obj, selection, value)
         except PelicanError as err:
             raise HomeAssistantError(f"Pelican refused the request: {err}") from err
         for coordinator in _coordinators(hass):

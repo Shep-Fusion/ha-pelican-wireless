@@ -194,7 +194,7 @@ def day_set_times(
             add(end, unoccupied)
     if len(points) > MAX_SET_TIMES:
         raise ScheduleError(
-            f"{len(points)} changes in one day; Pelican allows {MAX_SET_TIMES} (at most 6 blocks a day)"
+            f"{len(points)} changes in one day; Pelican allows {MAX_SET_TIMES} (each block adds 2 and every day starts with one at midnight: at most 5 blocks a day, 6 if one starts at midnight)"
         )
     return [{"minutes": m, **s} for m, s in points]
 

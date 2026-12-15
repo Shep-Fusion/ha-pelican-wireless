@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 import time
 import logging
 from typing import Any
@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import PelicanApi, PelicanAuthError, PelicanError
+from .api import PelicanApi, PelicanAuthError, PelicanConnectionError, PelicanError
 from .const import (
     BOOST_INTERVAL_SECONDS,
     BOOST_SECONDS,
@@ -21,7 +21,9 @@ from .const import (
     EXTRA_ATTRS,
     READ_ATTRS,
     AUTH_FAILURES_BEFORE_REAUTH,
+    BASIC_ATTRS_RETRY_SECONDS,
     CONTROLLER_STALE_POLLS,
+    EXTENDED_REFUSALS_BEFORE_BASIC,
     SCAN_INTERVAL_SECONDS,
     WATCHED_SETTINGS,
 )
@@ -47,6 +49,10 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.site = site
         self.attrs: list[str] = READ_ATTRS + EXTRA_ATTRS
         self._discovered = False
+        # The full attribute list refused on this many polls in a row (a timeout doesn't count).
+        self._extended_refusals = 0
+        # While Pelican keeps refusing the full list: monotonic time to try it again, else None.
+        self._basic_until: float | None = None
         # Zone controllers (rooftop units), refreshed with every poll: {serialNo: {attr: value}}.
         self.controllers: dict[str, dict[str, Any]] = {}
         # Device-registry ids of the zone controllers' devices, so zones can link to them.
@@ -57,6 +63,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
         self.devices: dict[str, dict[str, Any]] = {}
         self._devices_fetched: float | None = None
+        # When self.devices was last read successfully (its uptimes are counted from then).
+        self.devices_at: datetime | None = None
         # Polls in a row that Pelican answered with a login error.
         self._auth_failures = 0
         # Faster polling for a while after a change: monotonic time it ends, or None.
@@ -110,9 +118,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         try:
             raw = await self.api.get_devices()
             self.devices = {s: d for s, d in raw.items() if isinstance(s, str) and isinstance(d, dict)}
-        except PelicanAuthError:
-            raise
-        except Exception as err:  # noqa: BLE001 - optional data: no surprise in it may stop the thermostats
+            self.devices_at = datetime.now(UTC)
+        except Exception as err:  # noqa: BLE001 - optional data: no failure in it, not even a login error, stops the thermostats
             _LOGGER.debug("Pelican device list unavailable, keeping last values: %s", err)
 
     async def _refresh_controllers(self) -> None:
@@ -124,9 +131,9 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         try:
             raw = await self.api.get_zone_controllers()
             controllers = {s: c for s, c in raw.items() if isinstance(s, str) and isinstance(c, dict)}
-        except PelicanAuthError:
-            raise
-        except Exception as err:  # noqa: BLE001 - an undocumented object can change in any way
+        except Exception as err:  # noqa: BLE001 - an undocumented object can change in any way; its refusals
+            # (even "Not authorized for ZoneController") say nothing about the login, which the
+            # thermostat request alone decides.
             self._controller_failed(err)
             return
         if self._controller_failures >= CONTROLLER_STALE_POLLS:
@@ -161,31 +168,63 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if self.data is not None and self._auth_failures < AUTH_FAILURES_BEFORE_REAUTH:
                 raise UpdateFailed("Pelican reported a login error; trying again at the next poll") from None
             raise
+        except UpdateFailed:
+            self._auth_failures = 0  # only login errors in a row count
+            raise
         self._auth_failures = 0
         self._update_boost(data)
         return data
 
     async def _fetch(self) -> dict[str, dict[str, Any]]:
+        """Thermostats first (required; the only request that decides whether the login works),
+        then the optional zone controllers and device list."""
         try:
             if not self._discovered:
                 await self._discover()
-            await self._refresh_controllers()
-            await self._refresh_devices()
-            try:
-                return await self.api.get_thermostats(self.attrs)
-            except PelicanAuthError:
-                raise
-            except PelicanError as err:
-                if self.attrs == READ_ATTRS:
-                    raise
-                _LOGGER.warning(
-                    "Pelican refused the extended attribute request (%s); "
-                    "falling back to the basic attributes, so system information is unavailable",
-                    err,
-                )
-                self.attrs = list(READ_ATTRS)
-                return await self.api.get_thermostats(self.attrs)
+            data = await self._fetch_thermostats()
         except PelicanAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except PelicanError as err:
             raise UpdateFailed(str(err)) from err
+        await self._refresh_controllers()
+        await self._refresh_devices()
+        return data
+
+    async def _fetch_thermostats(self) -> dict[str, dict[str, Any]]:
+        """The full attribute list, or the basic one for this poll if Pelican refuses the full one.
+
+        A timeout or server error is just a failed poll: the next poll asks for the full list
+        again. Only when Pelican itself refuses the full list several polls in a row (while the
+        basic list works) does it stay on the basic list, and it tries the full one again every
+        30 minutes. Fields missing from a basic answer (schedule name, outside ventilation,
+        setpoint limits) are unknown, and the schedule groups and shelter in place treat them so.
+        """
+        now = time.monotonic()
+        if self._basic_until is not None and now < self._basic_until:
+            return await self.api.get_thermostats(list(READ_ATTRS))
+        try:
+            data = await self.api.get_thermostats(self.attrs)
+        except (PelicanAuthError, PelicanConnectionError):
+            raise
+        except PelicanError as err:
+            if self.attrs == READ_ATTRS:
+                raise
+            basic = await self.api.get_thermostats(list(READ_ATTRS))  # its failure is the poll's failure
+            self._extended_refusals += 1
+            if self._extended_refusals >= EXTENDED_REFUSALS_BEFORE_BASIC:
+                self._basic_until = now + BASIC_ATTRS_RETRY_SECONDS
+                _LOGGER.warning(
+                    "Pelican keeps refusing the full attribute request (%s); using the basic attributes, "
+                    "trying the full list again in %s minutes. Schedule names, outside ventilation and "
+                    "setpoint limits are unknown meanwhile",
+                    err,
+                    BASIC_ATTRS_RETRY_SECONDS // 60,
+                )
+            else:
+                _LOGGER.info("Pelican refused the full attribute request (%s); basic attributes for this poll", err)
+            return basic
+        if self._basic_until is not None:
+            _LOGGER.info("Pelican accepts the full attribute request again")
+        self._extended_refusals = 0
+        self._basic_until = None
+        return data

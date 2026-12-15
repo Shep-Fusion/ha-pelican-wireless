@@ -93,6 +93,11 @@ EXTRA_ATTRS = [
 # Polls in a row with a login error before Home Assistant asks for the password again.
 AUTH_FAILURES_BEFORE_REAUTH = 2
 
+# Polls in a row on which Pelican refuses the full attribute list before the basic list is used
+# for a while, and how long before the full list is tried again.
+EXTENDED_REFUSALS_BEFORE_BASIC = 3
+BASIC_ATTRS_RETRY_SECONDS = 30 * 60
+
 # Failed zone controller polls in a row before its last values are dropped
 # (its entities then show as unavailable instead of stale).
 CONTROLLER_STALE_POLLS = 3

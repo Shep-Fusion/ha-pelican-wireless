@@ -200,59 +200,83 @@ class GroupManager:
         prev = self.pushed.get(gid) or {}
         same_schedule = prev.get("pelican") == name
         data = self.coordinator.data or {}
-        off_schedule = [
-            s for s in members
-            if data[s].get("scheduleName") != name or str(data[s].get("schedule", "On")).lower() == "off"
-        ]
+
+        def on_other_schedule(serial: str) -> bool:
+            # A thermostat whose schedule name this poll didn't include is not treated as moved
+            # off the group's schedule: that would put back the scheduled settings over a manual change.
+            current = data[serial].get("scheduleName")
+            if not isinstance(current, str):
+                return False
+            return current != name or str(data[serial].get("schedule", "On")).lower() == "off"
+
+        off_schedule = [s for s in members if on_other_schedule(s)]
         # Removed means taken out of the group, not missing from this poll's data (a thermostat
         # Pelican left out of one answer must not be moved off its schedule).
         configured = set(group.get("thermostats", []))
         removed = [s for s in prev.get("zones", []) if s not in configured]
-        if not force and same_schedule and prev.get("days") == days and not off_schedule and not removed:
+        # Thermostats that refused their settings or schedule last time: retried until they take them.
+        pending = [s for s in prev.get("pending", []) if s in configured]
+        # Old schedules of this group (it was renamed) still to delete once nothing uses them.
+        cleanup = [n for n in prev.get("cleanup", []) if n != name]
+        if prev.get("pelican") and not same_schedule and prev["pelican"] not in cleanup:
+            cleanup.append(prev["pelican"])
+        # Days whose last write was cut short: how many set times may be on them in Pelican.
+        incomplete = (prev.get("incomplete") or {}).get(name) or {}
+        written_days = (prev.get("days") or {}) if same_schedule else {}
+        day_writes = [d for d in DAYS if force or d in incomplete or written_days.get(d) != days[d]]
+        if not day_writes and not off_schedule and not removed and not pending and not cleanup:
             status.update(state="In sync", error=None, last_push=prev.get("last_push"))
             status["plan"] = {d: describe_day(t) for d, t in days.items()}
             return
 
-        status.update(state="Pushing", error=None)
-        self._notify()
         api = self.coordinator.api
         today = DAYS[(dt_util.now().weekday() + 1) % 7]
-        changed_days: list[str] = []
+        if day_writes:
+            status.update(state="Pushing", error=None)
+            self._notify()
         try:
-            for day in DAYS:
-                old = (prev.get("days") or {}).get(day) if same_schedule else None
-                if not force and old == days[day]:
-                    continue
-                changed_days.append(day)
+            for day in day_writes:
+                old = written_days.get(day)
+                if force or (old is None and same_schedule):
+                    left_over = MAX_SET_TIMES
+                else:
+                    left_over = max(len(old or []), incomplete.get(day, 0))
+                # Noted before writing: if Pelican stops partway, the next sync knows how many
+                # set times this day may still have, and clears the leftovers.
+                incomplete[day] = max(left_over, len(days[day]), incomplete.get(day, 0))
                 for n, st in enumerate(days[day], start=1):
                     value = set_time_value(st)
                     if n == 1:
                         value = "scheduleRepeat:Weekly;" + value
-                    await api.set_raw(
-                        "SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", value
-                    )
+                    await api.set_raw("SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", value)
                 # Remove set times left over from a longer earlier version of this day.
-                left_over = MAX_SET_TIMES if force or old is None and same_schedule else len(old or [])
                 for n in range(len(days[day]) + 1, left_over + 1):
                     await api.set_raw("SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", "delete:Yes;")
+                written_days = {**written_days, day: days[day]}
+                incomplete.pop(day, None)
         except PelicanError as err:
             status.update(state="Error", error=f"Pelican refused part of the push: {err}")
             _LOGGER.warning("Pelican group %s: push failed: %s", group["name"], err)
-            # Forget what was written, so the next sync writes every day again.
-            self.pushed.pop(gid, None)
+            # Keep what is known to be written, and which days were cut short, so the next sync
+            # finishes them (old set times included) instead of losing track of them.
+            record = dict(prev)
+            record["incomplete"] = {name: incomplete}
+            if same_schedule:
+                record["days"] = written_days
+            self.pushed[gid] = record
             await self._save()
             return
 
         # Put the group's thermostats on the schedule. Pelican doesn't apply a schedule's current
         # settings when a thermostat joins it (only at the next set time), so apply them directly too.
-        # The week is written. Thermostats one by one: one that refuses (say it's offline) is
-        # reported and retried at the next sync, without writing the week again.
+        # Thermostats one by one: one that refuses (say it's offline) is reported and retried at
+        # the next sync, without writing the week again.
         refused: dict[str, str] = {}
         now_settings = settings_at(days[today], _minute_now())
-        apply_to = set(off_schedule) | (set(members) if today in changed_days else set())
+        apply_to = set(off_schedule) | set(pending) | (set(members) if today in day_writes else set())
         for serial in members:
             values: dict[str, Any] = {}
-            if serial in off_schedule:
+            if serial in off_schedule or (serial in pending and data[serial].get("scheduleName") != name):
                 values["schedule"] = name
             if serial in apply_to:
                 values.update(now_settings)
@@ -261,6 +285,8 @@ class GroupManager:
                     await api.set_attributes(serial, clamp(data.get(serial, {}), values))
                 except PelicanError as err:
                     refused[serial] = str(err)
+        # A pending thermostat missing from this poll stays pending.
+        still_pending = [s for s in pending if s not in members] + [s for s in refused if s in configured]
 
         # Group members missing from this poll's data stay in the record (they weren't removed).
         missing = [z for z in prev.get("zones", []) if z in configured and z not in members]
@@ -274,15 +300,27 @@ class GroupManager:
                 refused[serial] = str(err)
                 not_moved.append(serial)  # kept in the record, so the next sync tries again
 
-        old_name = prev.get("pelican")
-        if old_name and old_name != name:
+        # The group's old schedule (renamed group) goes once every member is confirmed on the new
+        # one on a poll and no other thermostat uses it.
+        all_moved = all(
+            s in data and data[s].get("scheduleName") == name and s not in refused for s in configured
+        )
+        for old_name in list(cleanup):
+            if not all_moved or any(d.get("scheduleName") == old_name for d in data.values()):
+                continue
             try:
-                await self._delete_pelican_schedule(old_name, [s for s in prev.get("zones", []) if s not in members])
+                await api.set_raw("SharedSchedule", f"name:{old_name};", "scheduleDelete:Yes;")
+                cleanup.remove(old_name)
             except PelicanError as err:
-                _LOGGER.warning("Pelican group %s: couldn't clean up its old schedule %s: %s", group["name"], old_name, err)
+                _LOGGER.warning("Pelican group %s: couldn't delete its old schedule %s: %s", group["name"], old_name, err)
 
-        stamp = dt_util.now().isoformat(timespec="seconds")
-        self.pushed[gid] = {"pelican": name, "days": days, "zones": members + not_moved + missing, "last_push": stamp}
+        stamp = dt_util.now().isoformat(timespec="seconds") if day_writes or off_schedule else prev.get("last_push")
+        record: dict[str, Any] = {"pelican": name, "days": days, "zones": members + not_moved + missing, "last_push": stamp}
+        if still_pending:
+            record["pending"] = sorted(set(still_pending))
+        if cleanup:
+            record["cleanup"] = cleanup
+        self.pushed[gid] = record
         await self._save()
         if refused:
             names = {s: (data.get(s) or {}).get("name") or s for s in refused}
@@ -294,7 +332,7 @@ class GroupManager:
         status["plan"] = {d: describe_day(t) for d, t in days.items()}
         _LOGGER.info(
             "Pelican group %s: pushed %s to schedule %s for %d thermostats",
-            group["name"], ", ".join(changed_days) or "no day changes", name, len(members),
+            group["name"], ", ".join(day_writes) or "no day changes", name, len(members),
         )
         await self.coordinator.async_request_refresh()
 
@@ -319,6 +357,8 @@ class GroupManager:
             prev = self.pushed[gid]
             try:
                 await self._delete_pelican_schedule(prev.get("pelican", ""), prev.get("zones", []))
+                for old_name in prev.get("cleanup", []):  # earlier names, if it was renamed
+                    await self._delete_pelican_schedule(old_name, [])
             except PelicanError as err:
                 _LOGGER.warning("Pelican: couldn't clean up the schedule of a deleted group: %s", err)
                 continue
