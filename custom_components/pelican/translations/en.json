@@ -130,6 +130,24 @@
           "description": "attribute:value pairs, e.g. scheduleRepeat:Weekly;"
         }
       }
+    },
+    "history_query": {
+      "name": "Query long-term history",
+      "description": "Read-only InfluxQL query (SELECT or SHOW) against the InfluxDB v1 database Home Assistant records to, using the InfluxDB integration's connection. Returns the rows.",
+      "fields": {
+        "query": {
+          "name": "Query",
+          "description": "One SELECT or SHOW statement. Use GROUP BY time(...) to summarize long ranges."
+        },
+        "database": {
+          "name": "Database",
+          "description": "Defaults to the database the InfluxDB integration writes to."
+        },
+        "max_rows": {
+          "name": "Maximum rows",
+          "description": "At most this many rows are returned (default 2000)."
+        }
+      }
     }
   },
   "options": {

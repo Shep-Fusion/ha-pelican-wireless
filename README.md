@@ -51,3 +51,17 @@ data:
   cool: 76
 response_variable: result
 ```
+
+## Long-term history
+
+Home Assistant keeps detailed history for about 10 days. If the **InfluxDB** integration (v1, for example with the InfluxDB app) records Home Assistant's states, `pelican.history_query` (administrators only) reads that long history: one InfluxQL `SELECT` or `SHOW` statement at a time, using the InfluxDB integration's own connection. Writes, `SELECT ... INTO` and admin statements are refused. Up to 2000 rows are returned by default (`max_rows`, at most 20000); summarize long ranges with `GROUP BY time(...)`.
+
+```yaml
+action: pelican.history_query
+data:
+  query: >-
+    SELECT mean("value") FROM "°F"
+    WHERE "entity_id" = 'ac_2_rooftop_unit_outside_air' AND time > now() - 7d
+    GROUP BY time(1h)
+response_variable: result
+```
