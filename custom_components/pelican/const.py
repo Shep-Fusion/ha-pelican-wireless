@@ -156,6 +156,9 @@ DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 # Schedule groups (set up under the integration's Configure button).
 CONF_GROUPS = "groups"
 CONF_FALLBACK = "fallback_schedule"
+CONF_WEB = "web_details"  # read extra details from the Pelican website (optional)
+WEB_OUTPUTS_SECONDS = 300  # rooftop unit outputs from the website
+WEB_SCHEDULES_SECONDS = 1800  # schedules and holidays from the website
 PELICAN_SCHEDULE_PREFIX = "HA "  # Pelican shared schedule for a group: "HA <group name>"
 GROUP_CHECK_MINUTES = 10  # how often to look for schedule helper edits (cheap: local reads only)
 SYSTEM_CHOICES = ["Auto", "Heat", "Cool", "Off"]

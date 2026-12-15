@@ -16,7 +16,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
-from .const import CONF_FALLBACK, CONF_GROUPS, CONF_SITE, DOMAIN, FAN_CHOICES, SYSTEM_CHOICES
+from .const import CONF_FALLBACK, CONF_GROUPS, CONF_SITE, CONF_WEB, DOMAIN, FAN_CHOICES, SYSTEM_CHOICES
 from .groups import read_week
 from .schedule import ScheduleError, group_settings, week_set_times
 
@@ -265,11 +265,19 @@ class PelicanOptionsFlow(OptionsFlow):
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return self._save(**{CONF_FALLBACK: (user_input.get(CONF_FALLBACK) or "").strip()})
+            return self._save(
+                **{
+                    CONF_FALLBACK: (user_input.get(CONF_FALLBACK) or "").strip(),
+                    CONF_WEB: bool(user_input.get(CONF_WEB, False)),
+                }
+            )
         current = self.config_entry.options.get(CONF_FALLBACK, "")
         return self.async_show_form(
             step_id="settings",
             data_schema=vol.Schema(
-                {vol.Optional(CONF_FALLBACK, description={"suggested_value": current}): selector.TextSelector()}
+                {
+                    vol.Optional(CONF_FALLBACK, description={"suggested_value": current}): selector.TextSelector(),
+                    vol.Optional(CONF_WEB, default=bool(self.config_entry.options.get(CONF_WEB, False))): selector.BooleanSelector(),
+                }
             ),
         )

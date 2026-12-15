@@ -10,16 +10,18 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .api import PelicanApi
-from .const import CONF_GROUPS, CONF_SITE, DOMAIN
+from .const import CONF_GROUPS, CONF_SITE, CONF_WEB, DOMAIN
 from .coordinator import PelicanCoordinator
 from .entity import controller_device_info, remotes
 from .groups import GroupManager
 from .override import OverrideManager
 from .services import async_setup_services
+from .web import PelicanWeb
+from .web_coordinator import PelicanWebCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +46,10 @@ def discovered(coordinator: Any) -> set[tuple[str, ...]]:
         found.add(("controller", serial))
         found.update(("remote", serial, r["name"], r["type"]) for r in remotes(c))
     found.update(("device", serial) for serial in coordinator.devices)
+    if coordinator.web is not None:
+        web = coordinator.web.data or {}
+        found.update(("web_schedule", sid) for sid in web.get("schedules") or {})
+        found.update(("web_holiday", sid) for sid in web.get("holiday_schedules") or {})
     return found
 
 PLATFORMS = [
@@ -83,6 +89,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning("Pelican: skipped zone controller %s, its data was not as expected", serial, exc_info=True)
             continue
         coordinator.controller_device_ids[serial] = device.id
+
+    # Optional, read-only details from the Pelican website (its own login session, separate cookies).
+    if entry.options.get(CONF_WEB):
+        session = async_create_clientsession(hass)  # own cookies; Home Assistant detaches it on unload
+        web = PelicanWeb(session, entry.data[CONF_SITE], entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD])
+        coordinator.web = PelicanWebCoordinator(hass, entry, web, list(coordinator.controller_device_ids))
+        await coordinator.web.async_refresh()  # never blocks setup: its entities are unavailable until it works
 
     # Devices of schedule groups that were deleted.
     group_ids = {f"group_{g['id']}" for g in entry.options.get(CONF_GROUPS, [])}
