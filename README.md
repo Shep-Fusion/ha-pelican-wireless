@@ -39,6 +39,20 @@ Pelican's API can write a thermostat's recurring schedule but cannot read it bac
 - `pelican.api_get` (administrators only) is a read-only request to the Pelican API, for diagnostics.
 - `pelican.api_set` (administrators only) is a raw set request, for testing features Pelican doesn't document. It changes real settings; every use is logged.
 
+## Long-term history
+
+Home Assistant keeps detailed history for about 10 days. If the **InfluxDB** integration (v1, for example with the InfluxDB app) records Home Assistant's states, `pelican.history_query` (administrators only) reads that long history: one InfluxQL `SELECT` or `SHOW` statement at a time, using the InfluxDB integration's own connection. Writes, `SELECT ... INTO` and admin statements are refused. Up to 2000 rows are returned by default (`max_rows`, at most 20000); summarize long ranges with `GROUP BY time(...)`.
+
+```yaml
+action: pelican.history_query
+data:
+  query: >-
+    SELECT mean("value") FROM "°F"
+    WHERE "entity_id" = 'ac_2_rooftop_unit_outside_air' AND time > now() - 7d
+    GROUP BY time(1h)
+response_variable: result
+```
+
 ```yaml
 action: pelican.set_event
 data:

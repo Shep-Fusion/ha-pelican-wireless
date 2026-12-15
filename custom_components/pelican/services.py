@@ -1,4 +1,4 @@
-"""Services: one-time Pelican events (create, list, delete) and a read-only API request.
+"""Services: one-time Pelican events (create, list, delete), read-only API requests and history queries.
 
 Pelican's API can write a thermostat's recurring schedule but not read it back, so Home
 Assistant manages comfort periods as one-time events instead: Pelican stores and runs
@@ -17,10 +17,12 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 
 from .api import PelicanError
 from .const import DOMAIN
+from .history import MAX_ROWS_DEFAULT, MAX_ROWS_LIMIT, HistoryError, run_query
 from .schedule import ScheduleError, event_mismatches, event_values, fmt_time, parse_time
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ SERVICE_SET_EVENT = "set_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_API_GET = "api_get"
 SERVICE_API_SET = "api_set"
+SERVICE_HISTORY_QUERY = "history_query"
+INFLUXDB_DOMAIN = "influxdb"
 
 GET_EVENTS_SCHEMA = vol.Schema({vol.Optional("entity_id"): cv.entity_ids})
 SET_EVENT_SCHEMA = vol.Schema(
@@ -68,6 +72,27 @@ API_SET_SCHEMA = vol.Schema(
         vol.Required("value"): cv.string,
     }
 )
+
+HISTORY_QUERY_SCHEMA = vol.Schema(
+    {
+        vol.Required("query"): cv.string,
+        vol.Optional("database"): cv.string,
+        vol.Optional("max_rows", default=MAX_ROWS_DEFAULT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=MAX_ROWS_LIMIT)
+        ),
+    }
+)
+
+
+def _influx_connection(hass: HomeAssistant) -> dict[str, Any]:
+    """The connection the InfluxDB integration was set up with (v1 only)."""
+    entries = hass.config_entries.async_entries(INFLUXDB_DOMAIN)
+    v1 = [e for e in entries if str(e.data.get("api_version", "1")) == "1"]
+    if not v1:
+        if entries:
+            raise ServiceValidationError("history_query supports InfluxDB v1 only")
+        raise ServiceValidationError("Set up the InfluxDB integration first")
+    return dict(v1[0].data)
 
 
 def event_id(serial: str, day: date, start_minutes: int) -> str:
@@ -222,6 +247,18 @@ def async_setup_services(hass: HomeAssistant) -> None:
             await coordinator.async_request_refresh()
         return {"message": message}
 
+    async def history_query(call: ServiceCall) -> ServiceResponse:
+        try:
+            return await run_query(
+                async_get_clientsession(hass),
+                _influx_connection(hass),
+                call.data["query"],
+                call.data.get("database"),
+                call.data["max_rows"],
+            )
+        except HistoryError as err:
+            raise HomeAssistantError(f"InfluxDB: {err}") from err
+
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, get_events, GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY
     )
@@ -237,4 +274,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_API_SET, api_set, API_SET_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_HISTORY_QUERY, history_query, HISTORY_QUERY_SCHEMA, supports_response=SupportsResponse.ONLY
     )

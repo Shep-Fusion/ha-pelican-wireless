@@ -112,3 +112,20 @@ api_set:
       example: "scheduleRepeat:Weekly;"
       selector:
         text:
+history_query:
+  fields:
+    query:
+      required: true
+      example: SELECT mean("value") FROM "°F" WHERE "entity_id" = 'ac_2_rooftop_unit_outside_air' AND time > now() - 1d GROUP BY time(1h)
+      selector:
+        text:
+          multiline: true
+    database:
+      selector:
+        text:
+    max_rows:
+      selector:
+        number:
+          min: 1
+          max: 20000
+          mode: box
