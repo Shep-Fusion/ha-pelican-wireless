@@ -78,3 +78,14 @@ data:
     GROUP BY time(1h)
 response_variable: result
 ```
+
+## Exporting Pelican's history
+
+Pelican keeps each thermostat's readings (every few minutes) on its own servers. `pelican.export_history` (administrators only, read-only) reads them for a date range, all thermostats at once, and saves a CSV in the `pelican_exports` folder of the Home Assistant configuration folder, one row per reading: zone, time, temperature, run status, mode, setpoints, fan, set by and occupancy. It asks Pelican for six hours at a time with a short pause in between, and exports at most 62 days per run.
+
+```yaml
+action: pelican.export_history
+data:
+  start: "2026-01-01"
+  end: "2026-01-14"   # optional, default today
+```

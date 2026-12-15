@@ -137,3 +137,16 @@ history_query:
           min: 1
           max: 20000
           mode: box
+export_history:
+  fields:
+    site:
+      example: mysite
+      selector:
+        text:
+    start:
+      required: true
+      selector:
+        date:
+    end:
+      selector:
+        date:

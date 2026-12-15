@@ -1,4 +1,4 @@
-"""Services: one-time Pelican events (create, list, delete), read-only API requests and history queries.
+"""Services: one-time Pelican events (create, list, delete), read-only API requests, history queries and exports.
 
 Pelican's API can write a thermostat's recurring schedule but not read it back, so Home
 Assistant manages comfort periods as one-time events instead: Pelican stores and runs
@@ -20,9 +20,11 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.util import dt as dt_util
 
 from .api import PelicanError
 from .const import DOMAIN
+from .export import ExportError, export_history
 from .history import MAX_ROWS_DEFAULT, MAX_ROWS_LIMIT, HistoryError, run_query
 from .schedule import ScheduleError, event_mismatches, event_values, fmt_time, parse_time
 
@@ -34,6 +36,7 @@ SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_API_GET = "api_get"
 SERVICE_API_SET = "api_set"
 SERVICE_HISTORY_QUERY = "history_query"
+SERVICE_EXPORT_HISTORY = "export_history"
 INFLUXDB_DOMAIN = "influxdb"
 
 GET_EVENTS_SCHEMA = vol.Schema({vol.Optional("entity_id"): cv.entity_ids})
@@ -96,6 +99,14 @@ def _influx_connection(hass: HomeAssistant) -> dict[str, Any]:
             raise ServiceValidationError("history_query supports InfluxDB v1 only")
         raise ServiceValidationError("Set up the InfluxDB integration first")
     return dict(v1[0].data)
+
+EXPORT_HISTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("site"): cv.string,
+        vol.Required("start"): cv.date,
+        vol.Optional("end"): cv.date,
+    }
+)
 
 
 def event_id(serial: str, day: date, start_minutes: int) -> str:
@@ -381,6 +392,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
         except HistoryError as err:
             raise HomeAssistantError(f"InfluxDB: {err}") from err
 
+    async def export_history_call(call: ServiceCall) -> ServiceResponse:
+        start = call.data["start"]
+        end = call.data.get("end") or dt_util.now().date()
+        path = hass.config.path("pelican_exports", f"pelican_history_{start:%Y%m%d}_{end:%Y%m%d}.csv")
+        try:
+            return await export_history(_api(hass, call.data.get("site")), start, end, path)
+        except ExportError as err:
+            raise HomeAssistantError(f"History export: {err}") from err
+
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, get_events, GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY
     )
@@ -396,6 +416,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_API_SET, api_set, API_SET_SCHEMA, supports_response=SupportsResponse.OPTIONAL
+    )
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_EXPORT_HISTORY, export_history_call, EXPORT_HISTORY_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_HISTORY_QUERY, history_query, HISTORY_QUERY_SCHEMA, supports_response=SupportsResponse.ONLY
