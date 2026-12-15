@@ -25,7 +25,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .api import PelicanError
+from .api import PelicanConnectionError, PelicanError
 from .const import DOMAIN
 from .schedule import ScheduleError, group_settings
 
@@ -317,27 +317,44 @@ class OverrideManager:
         self._notify()
         self._update_notice()
 
-    async def _close(self, serials: list[str]) -> None:
-        """Close outside air on each thermostat. The list is saved first as "closing", and each is
-        taken off only once Pelican accepts it, so an interruption (a restart, a cancelled task)
-        leaves the rest to be closed after the next poll."""
+    async def _close(self, serials: list[str]) -> int:
+        """Close outside air on each thermostat; how many Pelican accepted. The list is saved first
+        as "closing", and each is taken off only once Pelican accepts it, so an interruption (a
+        restart, a cancelled task, Pelican not answering) leaves the rest to be closed after the
+        next good poll. The first connection failure ends the pass: with the network down every
+        other thermostat would only wait out its own timeout, holding up shelter off for minutes."""
         sh = self.shelter
         assert sh is not None
         sh["closing"] = sorted(set(sh.get("closing", [])) | set(serials))
         await self._save(verify=True)  # before touching any thermostat
         failed = sh.setdefault("failed", {})
+        data = self.coordinator.data or {}
+        tried = set(sh.get("tried_unreachable", []))
+        accepted = 0
         try:
             for serial in serials:
+                if text((data.get(serial) or {}).get("statusDisplay")) == "Unreachable":
+                    tried.add(serial)  # tried once; again only once it's reachable
                 try:
                     await self.coordinator.api.set_attributes(serial, {VENTILATION: "Off"})
+                except PelicanConnectionError as err:
+                    sh["not_reached"] = True
+                    _LOGGER.warning(
+                        "Shelter in place: Pelican didn't answer (%s); the rest will be closed after the next good poll", err
+                    )
+                    break
                 except PelicanError as err:
                     failed[serial] = self._name(serial)
                     _LOGGER.error("Shelter in place: couldn't close outside air at %s: %s", self._name(serial), err)
                     continue
+                accepted += 1
+                sh["not_reached"] = False
                 failed.pop(serial, None)
                 sh["closing"] = [s for s in sh["closing"] if s != serial]
         finally:
+            sh["tried_unreachable"] = sorted(tried)
             await self._save(verify=True)
+        return accepted
 
     async def _shelter_on(self) -> None:
         data = dict(self.coordinator.data or {})
@@ -354,12 +371,13 @@ class OverrideManager:
             self.shelter["previous"].setdefault(serial, value)
         self.restore = {}
         self.shelter["failed"] = {}
+        self.shelter["tried_unreachable"] = []
         await self._close(list(data))
         if not data:
             _LOGGER.error("Pelican shelter in place ON, but no thermostats were in the last poll: nothing was closed yet")
         _LOGGER.warning(
             "Pelican shelter in place ON: outside ventilation off on %d of %d thermostats",
-            len(data) - len(self.shelter["failed"]), len(data),
+            len(set(data) - set(self.shelter["failed"]) - set(self.shelter["closing"])), len(data),
         )
 
     async def _shelter_off(self) -> None:
@@ -392,6 +410,10 @@ class OverrideManager:
             for serial, value in list(self.restore.items()):
                 try:
                     await self.coordinator.api.set_attributes(serial, {VENTILATION: value})
+                except PelicanConnectionError as err:
+                    failed += [self._name(s) for s in self.restore]
+                    _LOGGER.debug("Shelter in place: Pelican didn't answer, restoring later: %s", err)
+                    break
                 except PelicanError as err:
                     failed.append(self._name(serial))
                     _LOGGER.debug("Shelter in place: couldn't restore %s yet: %s", self._name(serial), err)
@@ -422,20 +444,29 @@ class OverrideManager:
             self._update_notice()
         except Exception:  # noqa: BLE001 - reporting must never stop the closing below
             _LOGGER.exception("Shelter in place: couldn't update its status")
-        if self._lock.locked():
-            return
+        if self._lock.locked() or not getattr(self.coordinator, "last_update_success", True):
+            return  # nothing to act on after a failed poll: its readings are old
         if self.shelter is None:
             if self.restore:
                 self.entry.async_create_background_task(self.hass, self._retry_restore(), f"{DOMAIN} shelter restore")
             return
         data = self.coordinator.data or {}
         sh = self.shelter
+        # An unreachable thermostat is tried once, then left until it answers again: its reported
+        # setting is the last one Pelican heard, so retrying every poll would only repeat the write.
+        unreachable = {s for s, d in data.items() if text(d.get("statusDisplay")) == "Unreachable"}
+        tried = [s for s in sh.get("tried_unreachable", []) if s in unreachable]
+        if tried != sh.get("tried_unreachable", []):
+            sh["tried_unreachable"] = tried
         todo = [
             s for s, d in data.items()
-            if text(d.get(VENTILATION)).lower() == "on"
-            or s in sh.get("failed", {})
-            or s in sh.get("closing", [])
-            or (s not in sh.get("previous", {}) and s not in sh.get("unknown", []))
+            if s not in tried
+            and (
+                text(d.get(VENTILATION)).lower() == "on"
+                or s in sh.get("failed", {})
+                or s in sh.get("closing", [])
+                or (s not in sh.get("previous", {}) and s not in sh.get("unknown", []))
+            )
         ]
         if todo:
             self.entry.async_create_background_task(self.hass, self._reclose(todo), f"{DOMAIN} shelter")
@@ -445,8 +476,9 @@ class OverrideManager:
             if self.shelter is None:
                 return
             self._record_originals(serials)  # saved by _close before any write
-            await self._close(serials)
-        self.coordinator.boost()
+            accepted = await self._close(serials)
+        if accepted:
+            self.coordinator.boost()
         self._notify()
         self._update_notice()
 
@@ -465,7 +497,11 @@ class OverrideManager:
             elif not report["closed"] and not report["unknown"] and not report["open"] and not report["unreachable"]:
                 lines.append("- **No thermostats reported:** nothing can be confirmed.")
             refused = sorted((self.shelter.get("failed") or {}).values())
+            not_reached = (
+                [self._name(s) for s in self.shelter.get("closing", [])] if self.shelter.get("not_reached") else []
+            )
             for label, names in (
+                ("Not reached yet (Pelican didn't answer; retried after the next good poll)", not_reached),
                 ("Outside air still open", report["open"]),
                 ("Refused to close", refused),
                 ("Unreachable (setting can't be confirmed)", report["unreachable"]),

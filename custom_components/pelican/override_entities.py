@@ -150,6 +150,7 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
             "unreachable": report["unreachable"],
             "refused": sorted((sh.get("failed") or {}).values()),
             "still_closing": sorted(m._name(s) for s in sh.get("closing", [])),
+            "pelican_not_answering": bool(sh.get("not_reached")),
             "not_restored_yet": sorted(m._name(s) for s in m.restore),
             "original_unknown": sorted(m._name(s) for s in m.unknown_originals),
             "storage_error_since": m.storage_error,
