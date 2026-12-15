@@ -204,7 +204,11 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             return await self.api.get_thermostats(list(READ_ATTRS))
         try:
             data = await self.api.get_thermostats(self.attrs)
-        except (PelicanAuthError, PelicanConnectionError):
+        except PelicanConnectionError:
+            # Only refusals in a row count: an outage between them says nothing about the full list.
+            self._extended_refusals = 0
+            raise
+        except PelicanAuthError:
             raise
         except PelicanError as err:
             if self.attrs == READ_ATTRS:

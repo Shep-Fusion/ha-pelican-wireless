@@ -10,6 +10,7 @@ No Home Assistant imports, so it is easy to test.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -19,8 +20,9 @@ import aiohttp
 
 MAX_ROWS_DEFAULT = 2000
 MAX_ROWS_LIMIT = 20000
-# Read at most this much of InfluxDB's answer: rows past max_rows are only cut after parsing.
-MAX_RESPONSE_BYTES = 20_000_000
+# Read at most this much of InfluxDB's answer: rows past max_rows are only cut after parsing, and
+# parsing costs several times the size in memory. 20000 rows of a few numbers fit well inside.
+MAX_RESPONSE_BYTES = 5_000_000
 TIMEOUT_SECONDS = 60
 
 # Writes, schema changes and admin statements. Checked outside quoted text, as whole words.
@@ -65,7 +67,9 @@ def flatten(body: dict[str, Any], max_rows: int) -> dict[str, Any]:
     out: list[dict[str, Any]] = []
     left = max_rows
     total = 0
+    partial = bool(result.get("partial"))
     for s in result.get("series") or []:
+        partial = partial or bool(s.get("partial"))
         values = s.get("values") or []
         total += len(values)
         if left <= 0:
@@ -77,8 +81,11 @@ def flatten(body: dict[str, Any], max_rows: int) -> dict[str, Any]:
             item["tags"] = s["tags"]
         out.append(item)
     rows = sum(len(s["values"]) for s in out)
-    answer: dict[str, Any] = {"series": out, "rows": rows, "truncated": total > rows}
-    if total > rows:
+    # InfluxDB marks a series (or result) "partial" when it cut the answer short itself.
+    answer: dict[str, Any] = {"series": out, "rows": rows, "truncated": total > rows or partial}
+    if partial:
+        answer["partial"] = True
+    if answer["truncated"]:
         answer["total_rows"] = total
         answer["hint"] = "Narrow the time range, add a WHERE, or aggregate with GROUP BY time(...)"
     return answer
@@ -119,23 +126,25 @@ async def run_query(
             ssl=ssl,
             timeout=aiohttp.ClientTimeout(total=TIMEOUT_SECONDS),
         ) as resp:
-            raw = b""
-            while len(raw) <= MAX_RESPONSE_BYTES and (chunk := await resp.content.read(65536)):
-                raw += chunk
+            buf = bytearray()
+            while len(buf) <= MAX_RESPONSE_BYTES and (chunk := await resp.content.read(65536)):
+                buf += chunk
+            raw = bytes(buf)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise HistoryError(
                     f"InfluxDB's answer is over {MAX_RESPONSE_BYTES // 1_000_000} MB; "
                     "narrow the query (a shorter time range, GROUP BY time(), or LIMIT)"
                 )
             try:
-                body = json.loads(raw)
+                # Parsed in a worker thread, so a large answer doesn't stall Home Assistant.
+                body = await asyncio.to_thread(json.loads, raw)
             except ValueError:
                 body = {"error": raw[:300].decode(errors="replace") or f"HTTP {resp.status}"}
             if resp.status >= 400:
                 raise HistoryError(str((body or {}).get("error") or f"HTTP {resp.status}"))
     except (aiohttp.ClientError, TimeoutError) as err:
         raise HistoryError(f"Couldn't reach InfluxDB: {err}") from err
-    answer = flatten(body or {}, max(1, min(int(max_rows), MAX_ROWS_LIMIT)))
+    answer = await asyncio.to_thread(flatten, body or {}, max(1, min(int(max_rows), MAX_ROWS_LIMIT)))
     answer["database"] = db
     answer["query"] = text
     return answer
