@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import re
 from typing import Any
 
@@ -71,6 +73,11 @@ def expand_days(schedule: dict[str, list[dict[str, Any]]]) -> dict[str, list[dic
     return out
 
 
+# Setpoints accepted anywhere (°F); each thermostat's own, narrower limits apply on top.
+SETPOINT_MIN = 40
+SETPOINT_MAX = 99
+
+
 def normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
     """One requested set time -> {'minutes': int, attr: value, ...} in Pelican's spelling."""
     if "time" not in entry:
@@ -87,9 +94,12 @@ def normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
             value = CHOICES[field][key]
         else:
             try:
-                value = int(round(float(value)))
+                number = float(value)
             except (TypeError, ValueError) as err:
                 raise ScheduleError(f"{field} must be a number") from err
+            if not math.isfinite(number) or not SETPOINT_MIN <= number <= SETPOINT_MAX:
+                raise ScheduleError(f"{field} must be between {SETPOINT_MIN} and {SETPOINT_MAX}°")
+            value = int(round(number))
         out[attr] = value
     if out.get("system") is None:
         raise ScheduleError(f"Set time at {entry['time']} needs a system (Auto, Heat, Cool or Off)")

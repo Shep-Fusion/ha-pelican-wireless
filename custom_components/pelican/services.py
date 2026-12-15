@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import date
 import logging
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -111,7 +112,7 @@ def _coordinators(hass: HomeAssistant) -> list[Any]:
 
 
 def _site_name(entry: Any) -> str:
-    return str(getattr(getattr(entry, "runtime_data", None), "site", "") or getattr(entry, "title", "") or entry.entry_id)
+    return str(getattr(getattr(entry, "runtime_data", None), "site", "") or entry.entry_id)
 
 
 def _api(hass: HomeAssistant, site: str | None = None) -> Any:
@@ -121,9 +122,12 @@ def _api(hass: HomeAssistant, site: str | None = None) -> Any:
         raise ServiceValidationError("Pelican Wireless is not loaded")
     if site:
         wanted = site.strip().lower()
-        for e in entries:
-            if wanted in (e.entry_id.lower(), _site_name(e).lower(), str(getattr(e, "title", "")).lower()):
-                return e.runtime_data.api
+        # By entry id or Pelican site name only: a title is free text and could match another site.
+        matches = [e for e in entries if wanted in (e.entry_id.lower(), _site_name(e).lower())]
+        if len(matches) == 1:
+            return matches[0].runtime_data.api
+        if matches:
+            raise ServiceValidationError(f"More than one Pelican site matches {site}; use its entry id")
         raise ServiceValidationError(f"No Pelican site {site}; loaded: {', '.join(_site_name(e) for e in entries)}")
     if len(entries) > 1:
         raise ServiceValidationError(
@@ -164,6 +168,15 @@ async def _events(api: Any, selection: str = "") -> list[dict[str, Any]]:
         return await api.get_events(selection)
     except PelicanError as err:
         raise HomeAssistantError(f"Pelican refused to list events: {err}") from err
+
+
+_OWN_EVENT = re.compile(r"ha-(?P<serial>.+)-(?P<day>\d{8})-\d{4}")
+
+
+def _is_own_event(eid: str, serial: str, day: date | None) -> bool:
+    """An id exactly as set_event makes it, for this thermostat (and day, if given)."""
+    m = _OWN_EVENT.fullmatch(eid)
+    return bool(m and m["serial"] == serial and (day is None or m["day"] == f"{day:%Y%m%d}"))
 
 
 def _raise_unless_returned(call: ServiceCall, failures: dict[str, Any]) -> None:
@@ -241,7 +254,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
             if not zone["verified"]:
                 _LOGGER.warning("Pelican event %s for %s did not check out: %s", eid, entity_id, zone["problems"])
             result[entity_id] = zone
-        _raise_unless_returned(call, {k: z.get("error") for k, z in result.items() if z.get("written") is False})
+        # Without a response, an automation must still see an event that wasn't written, didn't
+        # check out, or couldn't be checked: only a verified event counts as done.
+        _raise_unless_returned(
+            call,
+            {
+                k: z.get("error") or ("didn't check out: " + "; ".join(z.get("problems") or ["not verified"]))
+                for k, z in result.items()
+                if z.get("verified") is not True
+            },
+        )
         return result
 
     async def delete_event(call: ServiceCall) -> ServiceResponse:
@@ -256,6 +278,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             if len(coordinators) == 1:
                 targets.update({eid: coordinators[0] for eid in explicit})
             else:
+                found: dict[str, list[Any]] = {eid: [] for eid in explicit}
                 for coordinator in coordinators:  # find which site has each event
                     try:
                         have = {str(e.get("eventId", "")) for e in await _events(coordinator.api)}
@@ -264,23 +287,29 @@ def async_setup_services(hass: HomeAssistant) -> None:
                         continue
                     for eid in explicit:
                         if eid in have:
-                            targets.setdefault(eid, coordinator)
-                for eid in explicit:
-                    if eid not in targets:
+                            found[eid].append(coordinator)
+                for eid, owners in found.items():
+                    if len(owners) == 1 and not errors:
+                        targets[eid] = owners[0]
+                    elif len(owners) > 1:
+                        errors[eid] = "On more than one Pelican site; not deleted (delete it from its thermostat instead)"
+                    elif errors:
+                        errors[eid] = "Not deleted: a site couldn't be checked, so its owner isn't certain"
+                    else:
                         errors[eid] = "Not found on any Pelican site"
         if call.data.get("entity_id"):
             day: date | None = call.data.get("date")
             for entity_id, coordinator, serial in _resolve(hass, call.data["entity_id"]):
                 try:
-                    found = await _events(coordinator.api, f"serialNo:{serial};")
+                    found_events = await _events(coordinator.api, f"serialNo:{serial};")
                 except HomeAssistantError as err:
                     errors[entity_id] = str(err)
                     continue
-                # Only Home Assistant's own events for this thermostat, never ones made in the Pelican app.
-                prefix = f"ha-{serial}-" + (f"{day:%Y%m%d}-" if day is not None else "")
-                for e in found:
+                # Only Home Assistant's own events for this thermostat (ids exactly as set_event makes
+                # them), never ones made in the Pelican app.
+                for e in found_events:
                     eid = str(e.get("eventId", ""))
-                    if eid.startswith(prefix):
+                    if _is_own_event(eid, serial, day):
                         targets.setdefault(eid, coordinator)
         if not targets:
             _raise_unless_returned(call, errors)
@@ -292,30 +321,34 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 await coordinator.api.delete_event(eid)
             except PelicanError as err:
                 errors[eid] = str(err)
+        # Checked site by site: one site that can't be listed doesn't hide what another shows.
         left: set[str] = set()
+        unchecked: set[str] = set()
         check_errors: dict[str, str] = {}
         for coordinator in sites.values():
+            ids_here = {eid for eid, c in targets.items() if c is coordinator}
             try:
-                left |= {str(e.get("eventId")) for e in await _events(coordinator.api)}
+                left |= ids_here & {str(e.get("eventId")) for e in await _events(coordinator.api)}
             except HomeAssistantError as err:
                 check_errors[coordinator.site] = str(err)
+                unchecked |= ids_here
         ids = list(targets)
-        if check_errors:
-            # The deletes were sent; only the check failed.
-            _raise_unless_returned(call, errors)
-            return {
-                "deleted": None,
-                "sent": [i for i in ids if i not in errors],
-                "remaining": None,
-                "errors": errors,
-                "check_error": "Couldn't list events afterwards to check: " + "; ".join(check_errors.values()),
-            }
-        result = {
-            "deleted": [i for i in ids if i not in left and i not in errors],
+        result: dict[str, Any] = {
+            "deleted": [i for i in ids if i not in left and i not in errors and i not in unchecked],
             "remaining": [i for i in ids if i in left],
+            "unverified": [i for i in ids if i in unchecked and i not in errors],
             "errors": errors,
         }
-        _raise_unless_returned(call, {**errors, **{i: "Still there after the delete" for i in result["remaining"] if i not in errors}})
+        if check_errors:
+            result["check_error"] = "Couldn't list events afterwards to check: " + "; ".join(check_errors.values())
+        _raise_unless_returned(
+            call,
+            {
+                **errors,
+                **{i: "Still there after the delete" for i in result["remaining"] if i not in errors},
+                **{i: "Sent, but couldn't be checked" for i in result["unverified"]},
+            },
+        )
         return result
 
     async def api_get(call: ServiceCall) -> ServiceResponse:

@@ -63,11 +63,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             entities.append(PelicanWaitingSensor(coordinator, serial))
         if str(d.get("co2Level", "")).strip() not in ("", "0"):
             entities.append(PelicanCo2Sensor(coordinator, serial))
+        seen: set[str] = set()
+        discharge = False
         for remote in remotes(d):
-            if "temperature" in remote["type"].lower():
+            # The first temperature probe is the zone's discharge air sensor; any other probe (or a
+            # repeated entry) gets its own entity keyed by its name and type, never a duplicate id.
+            if "temperature" in remote["type"].lower() and not discharge:
+                discharge = True
                 entities.append(PelicanDischargeSensor(coordinator, serial, remote["name"], remote["type"]))
-            else:
-                entities.append(PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"]))
+                continue
+            sensor = PelicanRemoteSensor(coordinator, serial, remote["name"], remote["type"])
+            if sensor._attr_unique_id in seen:
+                continue
+            seen.add(sensor._attr_unique_id)
+            entities.append(sensor)
         if any("damper" in r["type"].lower() for r in remotes(d)):
             entities.append(PelicanDamperStatusSensor(coordinator, serial))
     entities += override_entities(coordinator.override, "sensor")

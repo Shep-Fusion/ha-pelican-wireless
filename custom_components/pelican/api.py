@@ -42,16 +42,25 @@ class PelicanApi:
         self._password = password
 
     def _mask(self, text: str) -> str:
-        """The text with the password and username replaced, so it is safe in logs and errors."""
+        """The text with the password and username replaced, so it is safe in logs and errors.
+
+        Also their whitespace-collapsed forms, since messages are collapsed to one line.
+        """
         for secret in (self._password, self._username):
-            if secret:
-                text = text.replace(secret, "***")
+            if not secret:
+                continue
+            for form in {secret, " ".join(secret.split())}:
+                if form.strip():
+                    text = text.replace(form, "***")
         return text
+
+    def _one_line(self, text: str) -> str:
+        """Masked first, then collapsed, then masked again: no form of a credential survives."""
+        return self._mask(" ".join(self._mask(text).split()))
 
     def _snippet(self, text: str) -> str:
         """Short, single-line excerpt of a response body, with credentials masked."""
-        plain = " ".join(re.sub(r"<[^>]*>", " ", text).split())
-        return self._mask(plain)[:200] or "(empty response)"
+        return self._one_line(re.sub(r"<[^>]*>", " ", text))[:200] or "(empty response)"
 
     async def _request(self, params: dict[str, str]) -> ET.Element:
         query = {"username": self._username, "password": self._password, **params}
@@ -74,14 +83,16 @@ class PelicanApi:
             raise PelicanConnectionError(f"Unexpected (non-XML) response from Pelican: {self._snippet(text)}") from err
 
         success = (root.findtext("success") or "0").strip()
-        message = self._mask(" ".join((root.findtext("message") or "").split()))[:300]
+        message = self._one_line(root.findtext("message") or "")[:300]
         if status >= 400 or success != "1":
             _LOGGER.debug("Pelican request %s failed (HTTP %s): %s", params.get("request"), status, message)
-            if any(w in message.lower() for w in _LOGIN_WORDS):
-                raise PelicanAuthError(message)
             detail = message or self._snippet(text)
+            # A server error is transient whatever it says ("Authentication service temporarily
+            # unavailable" is an outage, not a wrong password): checked before the login words.
             if status >= 500:
                 raise PelicanConnectionError(f"HTTP {status} from {self._host}: {detail}")
+            if any(w in message.lower() for w in _LOGIN_WORDS):
+                raise PelicanAuthError(message)
             raise PelicanError(f"HTTP {status} from {self._host}: {detail}" if status >= 400 else detail)
         return root
 
@@ -109,9 +120,12 @@ class PelicanApi:
         result: dict[str, dict[str, Any]] = {}
         for item in root.findall(obj):
             data = _collect(item)
-            serial = data.get("serialNo") or data.get("name")
-            if isinstance(serial, str) and serial:
-                result[serial] = data
+            # Keyed by serial number only: a name isn't a stable identity to write to.
+            serial = data.get("serialNo")
+            if isinstance(serial, str) and serial.strip():
+                result[serial.strip()] = data
+            else:
+                _LOGGER.debug("Pelican returned a %s without a serial number; skipped", obj)
         return result
 
     async def get_raw(self, obj: str, selection: str = "", value: str = "") -> list[dict[str, Any]]:
@@ -133,6 +147,8 @@ class PelicanApi:
         """Current and upcoming one-time events (ThermostatEvent), including ones made in the Pelican app."""
         try:
             return await self.get_raw("ThermostatEvent", f"origin:all;{selection}", ";".join(EVENT_ATTRS) + ";")
+        except PelicanConnectionError:
+            raise  # an outage can't confirm there are no events
         except PelicanError as err:
             if "no events found" in str(err).lower():
                 return []

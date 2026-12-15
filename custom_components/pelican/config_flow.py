@@ -12,12 +12,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
 from .const import CONF_FALLBACK, CONF_GROUPS, CONF_SITE, DOMAIN, FAN_CHOICES, SYSTEM_CHOICES
+from .groups import read_week
 from .schedule import ScheduleError, group_settings, week_set_times
 
 _LOGGER = logging.getLogger(__name__)
@@ -258,17 +258,7 @@ class PelicanOptionsFlow(OptionsFlow):
             unocc = group_settings(unoccupied, "Unoccupied settings")
             if not entity_id:
                 return None
-            if self.hass.states.get(entity_id) is None:
-                return f"The schedule helper {entity_id} doesn't exist"
-            try:
-                resp = await self.hass.services.async_call(
-                    "schedule", "get_schedule", {"entity_id": entity_id}, blocking=True, return_response=True
-                )
-            except HomeAssistantError as err:
-                return f"Couldn't read the schedule helper {entity_id}: {err}"
-            week = (resp or {}).get(entity_id)
-            if isinstance(week, dict):
-                week_set_times(week, occ, unocc)
+            week_set_times(await read_week(self.hass, entity_id), occ, unocc)
         except ScheduleError as err:
             return str(err)
         return None

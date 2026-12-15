@@ -144,6 +144,8 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         values: dict[str, Any] = {}
         if (mode := kwargs.get("hvac_mode")) is not None:
+            if mode not in HA_TO_MODE:
+                raise ServiceValidationError(f"Unsupported mode {mode}; use one of {', '.join(HA_TO_MODE)}")
             values["system"] = HA_TO_MODE[mode]
         if ATTR_TARGET_TEMP_LOW in kwargs:
             values["heatSetting"] = round(kwargs[ATTR_TARGET_TEMP_LOW])
@@ -181,6 +183,8 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
                 )
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in HA_TO_MODE:
+            raise ServiceValidationError(f"Unsupported mode {hvac_mode}; use one of {', '.join(HA_TO_MODE)}")
         await self._set({"system": HA_TO_MODE[hvac_mode]})
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:

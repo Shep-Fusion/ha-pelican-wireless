@@ -8,9 +8,10 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 
 from .api import PelicanApi
 from .const import CONF_GROUPS, CONF_SITE, DOMAIN
@@ -28,14 +29,16 @@ _last_auto_reload: dict[str, float] = {}
 
 
 def discovered(coordinator: Any) -> set[tuple[str, ...]]:
-    """What the entities are made from: every thermostat, zone controller, device and remote sensor.
-
-    (Not CO2 readings: a sensor that drops to 0 and back would reload over and over.)"""
+    """What the entities are made from: every thermostat, CO2 reading, zone controller, device and remote sensor."""
     found: set[tuple[str, ...]] = set()
     for serial, d in (coordinator.data or {}).items():
         found.add(("thermostat", serial))
         if d.get("zoneController"):
             found.add(("waiting", serial))
+        if str(d.get("co2Level", "")).strip() not in ("", "0"):
+            # Only additions count, at most one reload per 30 minutes: a CO2 reading that drops
+            # to 0 and back doesn't reload again once its sensor exists.
+            found.add(("co2", serial))
         found.update(("remote", serial, r["name"], r["type"]) for r in remotes(d))
     for serial, c in coordinator.controllers.items():
         found.add(("controller", serial))
@@ -95,20 +98,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_options_updated))
 
     # Something that wasn't there at setup (a new thermostat, a zone controller that answered
-    # late, a new remote sensor): reload, so its entities and device links are created.
+    # late, a first CO2 reading, a new remote sensor): reload, so its entities and device links
+    # are created. New equipment reloads at once; readings that can come and go (CO2, remote
+    # sensors) at most once per 30 minutes, the reload waiting for the end of that window.
     at_setup = discovered(coordinator)
+    deferred: list[CALLBACK_TYPE] = []
 
-    def _check_new() -> None:
-        new = discovered(coordinator) - at_setup
-        if not new:
-            return
-        last = _last_auto_reload.get(entry.entry_id)
-        if last is not None and time.monotonic() - last < AUTO_RELOAD_SECONDS:
-            return
+    def _reload(new: set[tuple[str, ...]]) -> None:
         _last_auto_reload[entry.entry_id] = time.monotonic()
         _LOGGER.info("Pelican: new %s found, reloading to add them", ", ".join(sorted({n[0] for n in new})))
         hass.config_entries.async_schedule_reload(entry.entry_id)
 
+    @callback
+    def _check_new() -> None:
+        new = discovered(coordinator) - at_setup
+        if not new or deferred:
+            return
+        if any(n[0] in ("thermostat", "controller", "device", "waiting") for n in new):
+            _reload(new)
+            return
+        last = _last_auto_reload.get(entry.entry_id)
+        wait = 0.0 if last is None else AUTO_RELOAD_SECONDS - (time.monotonic() - last)
+        if wait <= 0:
+            _reload(new)
+            return
+
+        @callback
+        def _later(_now: Any) -> None:
+            deferred.clear()
+            if found := discovered(coordinator) - at_setup:
+                _reload(found)
+
+        deferred.append(async_call_later(hass, wait, _later))
+
+    entry.async_on_unload(lambda: [unsub() for unsub in deferred])
     entry.async_on_unload(coordinator.async_add_listener(_check_new))
     return True
 

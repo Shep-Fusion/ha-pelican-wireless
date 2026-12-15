@@ -138,17 +138,21 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
         m = self._manager
         sh = m.shelter or {}
         report = m.zone_report()
-        problems = bool(report["open"] or report["unknown"] or report["unreachable"] or sh.get("failed"))
         return {
             "since": sh.get("since"),
-            "confirmed": m.shelter is not None and not problems,
+            # True only on a fresh poll with every thermostat reporting outside ventilation off.
+            "confirmed": m.confirmed(),
+            "confirmed_at": m.confirmed_at if m.shelter is not None else None,
+            "pelican_reachable": report["fresh"],
             "ventilation_off": report["closed"],
             "ventilation_on": report["open"],
             "ventilation_unknown": report["unknown"],
             "unreachable": report["unreachable"],
             "refused": sorted((sh.get("failed") or {}).values()),
+            "still_closing": sorted(m._name(s) for s in sh.get("closing", [])),
             "not_restored_yet": sorted(m._name(s) for s in m.restore),
             "original_unknown": sorted(m._name(s) for s in m.unknown_originals),
+            "storage_error_since": m.storage_error,
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
