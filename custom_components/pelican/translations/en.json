@@ -165,6 +165,24 @@
           "description": "At most this many rows are returned (default 2000)."
         }
       }
+    },
+    "export_history": {
+      "name": "Export thermostat history",
+      "description": "Reads every thermostat's history from Pelican for a date range (read-only) and saves it as a CSV file in the pelican_exports folder of the Home Assistant configuration folder.",
+      "fields": {
+        "site": {
+          "name": "Site",
+          "description": "The Pelican site, when more than one is set up."
+        },
+        "start": {
+          "name": "Start date",
+          "description": "First day to export. Pelican keeps a limited history."
+        },
+        "end": {
+          "name": "End date",
+          "description": "Last day to export (default: today). At most 62 days per export."
+        }
+      }
     }
   },
   "options": {
