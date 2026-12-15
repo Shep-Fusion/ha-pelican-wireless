@@ -9,6 +9,14 @@
           "username": "Username (email)",
           "password": "Password"
         }
+      },
+      "reauth_confirm": {
+        "title": "Pelican Wireless: log in again",
+        "description": "Pelican rejected the saved login for {site}. Enter the username and password again; your groups and settings are kept.",
+        "data": {
+          "username": "Username (email)",
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -17,7 +25,8 @@
       "no_thermostats": "Logged in, but no thermostats were returned for this user."
     },
     "abort": {
-      "already_configured": "This Pelican site is already set up."
+      "already_configured": "This Pelican site is already set up.",
+      "reauth_successful": "Logged in again. Pelican Wireless is reloading."
     }
   },
   "services": {

@@ -7,7 +7,8 @@ set time, exactly as after a change at the wall.
 Shelter in place turns Outside Ventilation off on every thermostat (the same setting Pelican's
 own Shelter-in-Place uses), which closes the outside air damper. While it is on, Home Assistant
 turns it off again on any thermostat a schedule switches back on. Turning it off restores each
-thermostat's own earlier setting.
+thermostat's own earlier setting; a thermostat that refuses is retried after each poll
+until it takes its setting back, and shelter in place stays off meanwhile.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ class OverrideManager:
         self.last: dict[str, Any] | None = None  # {"at", "settings", "count", "errors"}
         # Shelter in place: None when off, else {"since", "previous": {serial: "On"/"Off"}}.
         self.shelter: dict[str, Any] | None = None
+        # After shelter in place: thermostats whose ventilation setting couldn't be restored yet.
+        self.restore: dict[str, str] = {}
         self.busy = False
         self._lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
@@ -85,10 +88,13 @@ class OverrideManager:
         self.settings.pop("duration", None)
         self.last = stored.get("last")
         self.shelter = stored.get("shelter")
+        self.restore = dict(stored.get("restore") or {})
         self.entry.async_on_unload(self.coordinator.async_add_listener(self._after_poll))
 
     async def _save(self) -> None:
-        await self._store.async_save({"settings": self.settings, "last": self.last, "shelter": self.shelter})
+        await self._store.async_save(
+            {"settings": self.settings, "last": self.last, "shelter": self.shelter, "restore": self.restore}
+        )
 
     async def async_set(self, key: str, value: Any) -> None:
         self.settings[key] = value
@@ -151,6 +157,7 @@ class OverrideManager:
             api = self.coordinator.api
             failed: list[str] = []
             if on:
+                self.restore = {}
                 if self.shelter is None:
                     self.shelter = {
                         "since": dt_util.now().isoformat(timespec="seconds"),
@@ -164,16 +171,19 @@ class OverrideManager:
                         _LOGGER.error("Shelter in place: %s refused: %s", d.get("name") or serial, err)
                 _LOGGER.warning("Pelican shelter in place ON: outside ventilation off on %d thermostats", len(data) - len(failed))
             elif self.shelter is not None:
+                # Off at once, even if a thermostat refuses: otherwise the next poll would close
+                # outside air again everywhere. Refusals are retried after each poll instead.
                 previous = self.shelter.get("previous", {})
-                for serial, d in data.items():
-                    try:
-                        await api.set_attributes(serial, {VENTILATION: previous.get(serial, "On")})
-                    except PelicanError as err:
-                        failed.append(d.get("name") or serial)
-                        _LOGGER.error("Shelter in place: couldn't restore %s: %s", d.get("name") or serial, err)
-                if not failed:
-                    self.shelter = None
-                _LOGGER.warning("Pelican shelter in place OFF: outside ventilation restored")
+                self.shelter = None
+                self.restore = {s: previous.get(s, "On") for s in data}
+                failed = await self._restore_ventilation()
+                if failed:
+                    _LOGGER.warning(
+                        "Pelican shelter in place OFF; ventilation not restored yet on %s, retrying after each poll",
+                        ", ".join(failed),
+                    )
+                else:
+                    _LOGGER.warning("Pelican shelter in place OFF: outside ventilation restored")
             if self.shelter is not None:
                 self.shelter["failed"] = failed
             await self._save()
@@ -181,10 +191,42 @@ class OverrideManager:
         await self.coordinator.async_request_refresh()
         self._notify()
 
+    async def _restore_ventilation(self) -> list[str]:
+        """Give each thermostat in self.restore its earlier ventilation setting; names of those that refused."""
+        data = self.coordinator.data or {}
+        failed: list[str] = []
+        for serial, value in list(self.restore.items()):
+            name = (data.get(serial) or {}).get("name") or serial
+            try:
+                await self.coordinator.api.set_attributes(serial, {VENTILATION: value})
+            except PelicanError as err:
+                failed.append(name)
+                _LOGGER.debug("Shelter in place: couldn't restore %s yet: %s", name, err)
+                continue
+            self.restore.pop(serial, None)
+        return failed
+
+    async def _retry_restore(self) -> None:
+        async with self._lock:
+            if self.shelter is not None or not self.restore:
+                return
+            failed = await self._restore_ventilation()
+            if not failed:
+                _LOGGER.info("Shelter in place: outside ventilation restored on every thermostat")
+            await self._save()
+        self._notify()
+
     @callback
     def _after_poll(self) -> None:
-        """While sheltering, switch ventilation off again wherever a schedule turned it on."""
-        if self.shelter is None or self._lock.locked():
+        """While sheltering, switch ventilation off again wherever a schedule turned it on.
+
+        After sheltering, retry restoring ventilation on thermostats that refused.
+        """
+        if self._lock.locked():
+            return
+        if self.shelter is None:
+            if self.restore:
+                self.entry.async_create_background_task(self.hass, self._retry_restore(), f"{DOMAIN} shelter restore")
             return
         reopened = [s for s, d in (self.coordinator.data or {}).items() if str(d.get(VENTILATION, "Off")).lower() == "on"]
         if reopened:

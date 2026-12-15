@@ -188,12 +188,21 @@ def async_setup_services(hass: HomeAssistant) -> None:
             try:
                 await coordinator.api.set_event(serial, values)
             except PelicanError as err:
-                zone.update(verified=False, error=str(err))
+                zone.update(written=False, verified=False, error=str(err))
                 result[entity_id] = zone
                 continue
-            found = next(
-                (e for e in await _events(coordinator.api, f"serialNo:{serial};") if e.get("eventId") == eid), None
-            )
+            # Written: from here on a failure only means it couldn't be checked, and the
+            # remaining thermostats still get their event.
+            try:
+                found = next(
+                    (e for e in await _events(coordinator.api, f"serialNo:{serial};") if e.get("eventId") == eid),
+                    None,
+                )
+            except HomeAssistantError as err:
+                zone.update(written=True, verified=None, error=f"Written, but couldn't read it back to check: {err}")
+                result[entity_id] = zone
+                continue
+            zone["written"] = True
             zone["pelican"] = found
             zone["problems"] = event_mismatches(values, found)
             zone["verified"] = not zone["problems"]
@@ -205,24 +214,39 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def delete_event(call: ServiceCall) -> ServiceResponse:
         api = _api(hass)
         ids: list[str] = list(call.data.get("event_id", []))
+        errors: dict[str, str] = {}
         if call.data.get("entity_id"):
             day: date | None = call.data.get("date")
-            for _, coordinator, serial in _resolve(hass, call.data["entity_id"]):
-                for e in await _events(coordinator.api, f"serialNo:{serial};"):
+            for entity_id, coordinator, serial in _resolve(hass, call.data["entity_id"]):
+                try:
+                    found = await _events(coordinator.api, f"serialNo:{serial};")
+                except HomeAssistantError as err:
+                    errors[entity_id] = str(err)
+                    continue
+                for e in found:
                     eid = str(e.get("eventId", ""))
                     if not eid.startswith("ha-"):
                         continue  # only Home Assistant's own events, never ones made in the Pelican app
                     if day is None or eid.split("-")[2:3] == [f"{day:%Y%m%d}"]:
                         ids.append(eid)
         if not ids:
-            return {"deleted": [], "remaining": []}
-        errors = {}
+            return {"deleted": [], "remaining": [], "errors": errors}
         for eid in ids:
             try:
                 await api.delete_event(eid)
             except PelicanError as err:
                 errors[eid] = str(err)
-        left = {str(e.get("eventId")) for e in await _events(api)}
+        try:
+            left = {str(e.get("eventId")) for e in await _events(api)}
+        except HomeAssistantError as err:
+            # The deletes were sent; only the check failed.
+            return {
+                "deleted": None,
+                "sent": [i for i in ids if i not in errors],
+                "remaining": None,
+                "errors": errors,
+                "check_error": f"Couldn't list events afterwards to check: {err}",
+            }
         return {
             "deleted": [i for i in ids if i not in left and i not in errors],
             "remaining": [i for i in ids if i in left],

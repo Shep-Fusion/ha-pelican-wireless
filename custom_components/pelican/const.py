@@ -90,6 +90,13 @@ EXTRA_ATTRS = [
     "reheatType",
 ]
 
+# Polls in a row with a login error before Home Assistant asks for the password again.
+AUTH_FAILURES_BEFORE_REAUTH = 2
+
+# Failed zone controller polls in a row before its last values are dropped
+# (its entities then show as unavailable instead of stale).
+CONTROLLER_STALE_POLLS = 3
+
 # Attributes read on every poll for each zone controller (the undocumented
 # "ZoneController" object: the Pelican controller that runs a rooftop unit).
 CONTROLLER_ATTRS = [

@@ -18,9 +18,14 @@ _DURATION = re.compile(
 _STAGE = re.compile(r"^(heat|cool)\W*stage\s*(\d)", re.IGNORECASE)
 
 
+def text(value: Any) -> str:
+    """A field Pelican normally returns as text; anything else (missing, nested) as ''."""
+    return value if isinstance(value, str) else ""
+
+
 def friendly_run_status(raw: str | None) -> str | None:
     """'Heat-Stage2' -> 'Heating – high (stage 2)'; unknown values are passed through."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     if raw.lower() in ("off", "none", "idle"):
         return "Off"
@@ -37,7 +42,9 @@ def friendly_run_status(raw: str | None) -> str | None:
 
 def parse_uptime(value: str | None) -> timedelta | None:
     """Pelican uptime such as '+P9W2D13H42M0S' (ISO 8601 duration with weeks) as a timedelta."""
-    m = _DURATION.match((value or "").strip())
+    if not isinstance(value, str):
+        return None
+    m = _DURATION.match(value.strip())
     if not m or not any(m.groupdict().values()):
         return None
     g = {k: int(v or 0) for k, v in m.groupdict().items()}
@@ -51,7 +58,10 @@ def remotes(d: dict[str, Any]) -> list[dict[str, str]]:
         slaves = [slaves]
     if not isinstance(slaves, list):
         return []
-    return [s for s in slaves if isinstance(s, dict) and s.get("name") and s.get("type")]
+    return [
+        s for s in slaves
+        if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"] and isinstance(s.get("type"), str) and s["type"]
+    ]
 
 
 def remote_value(d: dict[str, Any], kind: str) -> float | None:
@@ -60,7 +70,7 @@ def remote_value(d: dict[str, Any], kind: str) -> float | None:
         if kind.lower() in remote["type"].lower():
             try:
                 return float(remote.get("value", ""))
-            except ValueError:
+            except (TypeError, ValueError):
                 return None
     return None
 
@@ -96,7 +106,8 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
     @property
     def _controller_zone(self) -> dict[str, Any]:
         """This zone's entry in its zone controller's zone list (request, run and waiting status)."""
-        controller = self.coordinator.controllers.get(self._d.get("zoneController") or "", {})
+        serial = self._d.get("zoneController")
+        controller = self.coordinator.controllers.get(serial, {}) if isinstance(serial, str) else {}
         for zone in as_list(controller.get("zones")):
             if isinstance(zone, dict) and zone.get("serialNo") == self._serial:
                 return zone
@@ -116,23 +127,24 @@ def thermostat_device_info(coordinator: PelicanCoordinator, serial: str) -> Devi
     controller = d.get("zoneController")
     return DeviceInfo(
         identifiers={(DOMAIN, serial)},
-        name=d.get("name") or serial,
+        name=text(d.get("name")) or serial,
         manufacturer="Pelican Wireless",
-        model=d.get("modelNo") or None,
-        sw_version=d.get("version") or None,
+        model=text(d.get("modelNo")) or None,
+        sw_version=text(d.get("version")) or None,
         serial_number=serial,
         via_device_id=coordinator.controller_device_ids.get(controller) if isinstance(controller, str) else None,
     )
 
 
 def controller_device_info(serial: str, c: dict[str, Any]) -> DeviceInfo:
-    name = c.get("name") or serial
+    name = c.get("name") if isinstance(c.get("name"), str) and c.get("name") else serial
+    version = c.get("version")
     return DeviceInfo(
         identifiers={(DOMAIN, serial)},
         name=f"{name} rooftop unit" if "rooftop" not in name.lower() else name,
         manufacturer="Pelican Wireless",
         model="Zone Controller",
-        sw_version=c.get("version") or None,
+        sw_version=version if isinstance(version, str) and version else None,
         serial_number=serial,
     )
 
