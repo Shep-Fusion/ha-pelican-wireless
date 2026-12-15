@@ -226,10 +226,12 @@
       "settings": {
         "title": "Settings",
         "data": {
-          "fallback_schedule": "Schedule for thermostats taken out of a group"
+          "fallback_schedule": "Schedule for thermostats taken out of a group",
+          "web_details": "Read extra details from the Pelican website"
         },
         "data_description": {
-          "fallback_schedule": "The name of an existing Pelican shared schedule, exactly as the Pelican app shows it. Leave empty to leave such thermostats on the group's schedule until you change them."
+          "fallback_schedule": "The name of an existing Pelican shared schedule, exactly as the Pelican app shows it. Leave empty to leave such thermostats on the group's schedule until you change them.",
+          "web_details": "Reads, never changes: the rooftop unit's fan speed, economizer enable and self-test, which schedule each thermostat is on, the shared and holiday schedules, and upcoming holidays. Uses Pelican's own website pages, which are not a published API and could change; if they do, only these extra entities stop working."
         }
       }
     },

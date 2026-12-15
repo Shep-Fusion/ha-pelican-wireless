@@ -9,15 +9,19 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import PelicanCoordinator
 from .entity import PelicanEntity, remote_value, remotes
+from .web_entities import web_binary_sensors
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator: PelicanCoordinator = entry.runtime_data
-    async_add_entities(
+    entities: list[BinarySensorEntity] = [
         PelicanDamperOpen(coordinator, serial)
         for serial, d in coordinator.data.items()
         if any("damper" in r["type"].lower() for r in remotes(d))
-    )
+    ]
+    if coordinator.web is not None:
+        entities += web_binary_sensors(coordinator.web, list(coordinator.controller_device_ids))
+    async_add_entities(entities)
 
 
 class PelicanDamperOpen(PelicanEntity, BinarySensorEntity):

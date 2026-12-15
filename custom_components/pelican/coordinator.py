@@ -46,6 +46,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Set up in __init__: schedule groups and the Override all control.
         self.groups: Any = None
         self.override: Any = None
+        # Optional website details (PelicanWebCoordinator), or None.
+        self.web: Any = None
         self.site = site
         self.attrs: list[str] = READ_ATTRS + EXTRA_ATTRS
         self._discovered = False

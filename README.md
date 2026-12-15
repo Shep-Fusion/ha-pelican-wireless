@@ -56,6 +56,15 @@ data:
 response_variable: result
 ```
 
+## Website details (optional)
+Pelican's documented API can't read schedules back or show a rooftop unit's individual outputs, but Pelican's own website can. Turn on **Read extra details from the Pelican website** under Settings → Devices & services → Pelican Wireless → Configure → Settings to add:
+
+- **Rooftop unit:** fan speed (the variable-speed fan signal as % of 0–10 V), economizer enabled, and the economizer's last self-test result with its state and fault codes.
+- **Each thermostat:** a *Pelican schedule* sensor naming the schedule it is on, with that schedule's week and any holiday schedule.
+- **Pelican schedules** device: one sensor per shared schedule (how many zones use it, its week and setpoint limits), one per holiday schedule, and *Upcoming holidays* from Pelican's calendar.
+
+It only reads, never changes anything, and logs in to the website with the same username and password. Rooftop unit outputs are read every 5 minutes, schedules and holidays every 30. The website's pages are not a published API: if Pelican changes them, only these extra entities become unavailable; thermostats, schedule groups and Override all keep working through the API.
+
 ## Long-term history
 
 Home Assistant keeps detailed history for about 10 days. If the **InfluxDB** integration (v1, for example with the InfluxDB app) records Home Assistant's states, `pelican.history_query` (administrators only) reads that long history: one InfluxQL `SELECT` or `SHOW` statement at a time, using the InfluxDB integration's own connection. Writes, `SELECT ... INTO` and admin statements are refused. Up to 2000 rows are returned by default (`max_rows`, at most 20000), and answers over 5 MB are refused; summarize long ranges with `GROUP BY time(...)`.

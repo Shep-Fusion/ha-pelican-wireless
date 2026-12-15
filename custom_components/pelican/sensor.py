@@ -23,6 +23,7 @@ from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
 from .group_entities import GroupStatusSensor
 from .override_entities import override_entities
+from .web_entities import web_sensors
 from .entity import (
     PelicanControllerEntity,
     PelicanEntity,
@@ -88,6 +89,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             entities.append(PelicanLastRestartSensor(coordinator, serial))
         except Exception:  # noqa: BLE001 - a device whose data isn't as expected is skipped, not every sensor
             _LOGGER.warning("Pelican: skipped the Last restart sensor of %s, its data was not as expected", serial, exc_info=True)
+    if coordinator.web is not None:
+        entities += web_sensors(
+            coordinator.web, entry.entry_id, list(coordinator.data), list(coordinator.controller_device_ids)
+        )
     async_add_entities(entities)
 
 
