@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -34,6 +35,8 @@ from .entity import (
     remote_value,
     remotes,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 _DEVICE_TYPES = {"CXR": "Gateway", "RXR": "Wireless repeater"}
 
@@ -70,7 +73,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     entities += override_entities(coordinator.override, "sensor")
     entities += [GroupStatusSensor(coordinator.groups, g) for g in coordinator.groups.groups]
     for serial, c in coordinator.controllers.items():
-        entities += [
+        entities += _controller_entities(coordinator, serial, c)
+    for serial in coordinator.devices:
+        entities.append(PelicanLastRestartSensor(coordinator, serial))
+    async_add_entities(entities)
+
+
+def _controller_entities(coordinator: PelicanCoordinator, serial: str, c: dict[str, Any]) -> list[SensorEntity]:
+    """Sensors of one zone controller; none if its (undocumented) data is not as expected."""
+    try:
+        entities: list[SensorEntity] = [
             ControllerStatusSensor(coordinator, serial),
             ControllerCountSensor(coordinator, serial, "heat", "Zones calling for heat", "mdi:fire"),
             ControllerCountSensor(coordinator, serial, "cool", "Zones calling for cooling", "mdi:snowflake"),
@@ -86,9 +98,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             entities.append(ControllerPressureSensor(coordinator, serial))
         if "economizer" in types:
             entities.append(ControllerEconomizerSensor(coordinator, serial))
-    for serial in coordinator.devices:
-        entities.append(PelicanLastRestartSensor(coordinator, serial))
-    async_add_entities(entities)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("Pelican: skipped the sensors of zone controller %s, its data was not as expected", serial, exc_info=True)
+        return []
+    return entities
 
 
 # ---------------------------------------------------------------- zones

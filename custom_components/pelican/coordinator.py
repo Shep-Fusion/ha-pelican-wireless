@@ -7,6 +7,7 @@ import time
 import logging
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -19,6 +20,7 @@ from .const import (
     DOMAIN,
     EXTRA_ATTRS,
     READ_ATTRS,
+    CONTROLLER_STALE_POLLS,
     SCAN_INTERVAL_SECONDS,
     WATCHED_SETTINGS,
 )
@@ -29,10 +31,11 @@ _LOGGER = logging.getLogger(__name__)
 class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Polls all thermostats on the site."""
 
-    def __init__(self, hass: HomeAssistant, api: PelicanApi, site: str) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: PelicanApi, site: str) -> None:
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}_{site}",
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECONDS),
         )
@@ -48,6 +51,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Device-registry ids of the zone controllers' devices, so zones can link to them.
         self.controller_device_ids: dict[str, str] = {}
         self._controller_error_logged = False
+        # Polls in a row in which the zone controller request failed.
+        self._controller_failures = 0
         # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
         self.devices: dict[str, dict[str, Any]] = {}
         self._devices_fetched: float | None = None
@@ -107,15 +112,39 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             _LOGGER.debug("Pelican device list unavailable, keeping last values: %s", err)
 
     async def _refresh_controllers(self) -> None:
-        """Zone controllers are optional: a refusal only disables them, never the thermostats."""
+        """Zone controllers are undocumented and optional: no failure or surprise in them stops the thermostats.
+
+        After a few failed polls in a row the last values are dropped, so the
+        rooftop unit's entities show as unavailable rather than stale.
+        """
         try:
-            self.controllers = await self.api.get_zone_controllers()
+            raw = await self.api.get_zone_controllers()
+            controllers = {s: c for s, c in raw.items() if isinstance(s, str) and isinstance(c, dict)}
         except PelicanAuthError:
             raise
-        except PelicanError as err:
-            if not self._controller_error_logged:
-                _LOGGER.info("Pelican zone controllers unavailable, keeping last values: %s", err)
-                self._controller_error_logged = True
+        except Exception as err:  # noqa: BLE001 - an undocumented object can change in any way
+            self._controller_failed(err)
+            return
+        if self._controller_failures >= CONTROLLER_STALE_POLLS:
+            _LOGGER.info("Pelican zone controller data is back")
+        self._controller_failures = 0
+        self.controllers = controllers
+
+    def _controller_failed(self, err: Exception) -> None:
+        self._controller_failures += 1
+        _LOGGER.debug("Pelican zone controller request failed (%s in a row): %s", self._controller_failures, err)
+        if self._controller_failures != CONTROLLER_STALE_POLLS:
+            return
+        if self.controllers:
+            _LOGGER.warning(
+                "Pelican zone controller data unavailable (%s); rooftop unit entities are unavailable "
+                "until it returns, thermostats are not affected",
+                err,
+            )
+            self.controllers = {}
+        elif not self._controller_error_logged:
+            _LOGGER.info("Pelican zone controllers unavailable: %s", err)
+            self._controller_error_logged = True
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         data = await self._fetch()

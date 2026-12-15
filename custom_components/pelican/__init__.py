@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
@@ -15,6 +17,8 @@ from .entity import controller_device_info
 from .groups import GroupManager
 from .override import OverrideManager
 from .services import async_setup_services
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -35,7 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
     )
-    coordinator = PelicanCoordinator(hass, api, entry.data[CONF_SITE])
+    coordinator = PelicanCoordinator(hass, entry, api, entry.data[CONF_SITE])
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     coordinator.groups = GroupManager(hass, entry, coordinator)
@@ -43,10 +47,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Rooftop units first, so each zone's device can name the unit that serves it.
     devices = dr.async_get(hass)
+    # Zone controller data is undocumented: if its shape changes, set up without it.
     for serial, c in coordinator.controllers.items():
-        device = devices.async_get_or_create_from_info(
-            config_entry_id=entry.entry_id, device_info=controller_device_info(serial, c)
-        )
+        try:
+            device = devices.async_get_or_create_from_info(
+                config_entry_id=entry.entry_id, device_info=controller_device_info(serial, c)
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Pelican: skipped zone controller %s, its data was not as expected", serial, exc_info=True)
+            continue
         coordinator.controller_device_ids[serial] = device.id
 
     # Devices of schedule groups that were deleted.

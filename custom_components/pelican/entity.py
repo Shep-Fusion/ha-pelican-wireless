@@ -20,7 +20,7 @@ _STAGE = re.compile(r"^(heat|cool)\W*stage\s*(\d)", re.IGNORECASE)
 
 def friendly_run_status(raw: str | None) -> str | None:
     """'Heat-Stage2' -> 'Heating – high (stage 2)'; unknown values are passed through."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     if raw.lower() in ("off", "none", "idle"):
         return "Off"
@@ -51,7 +51,10 @@ def remotes(d: dict[str, Any]) -> list[dict[str, str]]:
         slaves = [slaves]
     if not isinstance(slaves, list):
         return []
-    return [s for s in slaves if isinstance(s, dict) and s.get("name") and s.get("type")]
+    return [
+        s for s in slaves
+        if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"] and isinstance(s.get("type"), str) and s["type"]
+    ]
 
 
 def remote_value(d: dict[str, Any], kind: str) -> float | None:
@@ -96,7 +99,8 @@ class PelicanEntity(CoordinatorEntity[PelicanCoordinator]):
     @property
     def _controller_zone(self) -> dict[str, Any]:
         """This zone's entry in its zone controller's zone list (request, run and waiting status)."""
-        controller = self.coordinator.controllers.get(self._d.get("zoneController") or "", {})
+        serial = self._d.get("zoneController")
+        controller = self.coordinator.controllers.get(serial, {}) if isinstance(serial, str) else {}
         for zone in as_list(controller.get("zones")):
             if isinstance(zone, dict) and zone.get("serialNo") == self._serial:
                 return zone
@@ -126,13 +130,14 @@ def thermostat_device_info(coordinator: PelicanCoordinator, serial: str) -> Devi
 
 
 def controller_device_info(serial: str, c: dict[str, Any]) -> DeviceInfo:
-    name = c.get("name") or serial
+    name = c.get("name") if isinstance(c.get("name"), str) and c.get("name") else serial
+    version = c.get("version")
     return DeviceInfo(
         identifiers={(DOMAIN, serial)},
         name=f"{name} rooftop unit" if "rooftop" not in name.lower() else name,
         manufacturer="Pelican Wireless",
         model="Zone Controller",
-        sw_version=c.get("version") or None,
+        sw_version=version if isinstance(version, str) and version else None,
         serial_number=serial,
     )
 
