@@ -108,6 +108,10 @@
       "name": "Read from Pelican API",
       "description": "Read-only request to the Pelican API, for diagnostics. Returns what Pelican sends back.",
       "fields": {
+        "site": {
+          "name": "Site",
+          "description": "Which Pelican site, when more than one is set up (its site name, e.g. mysite). Not needed with one site."
+        },
         "object": {
           "name": "Object",
           "description": "Pelican object, e.g. ThermostatEvent."
@@ -126,6 +130,10 @@
       "name": "Write to Pelican API",
       "description": "Raw set request to the Pelican API, for testing features Pelican doesn't document. It changes real settings: use with care. Returns Pelican's message.",
       "fields": {
+        "site": {
+          "name": "Site",
+          "description": "Which Pelican site, when more than one is set up (its site name, e.g. mysite). Not needed with one site."
+        },
         "object": {
           "name": "Object",
           "description": "Pelican object, e.g. SharedSchedule."
@@ -229,7 +237,7 @@
       "name_required": "Give the group a name.",
       "name_taken": "Another group already has this name.",
       "thermostat_taken": "These thermostats are already in another group: {taken}",
-      "deadband": "In Auto mode the cool setting must be at least 2° above the heat setting."
+      "invalid_settings": "These settings can't be pushed to Pelican: {error}"
     }
   }
 }

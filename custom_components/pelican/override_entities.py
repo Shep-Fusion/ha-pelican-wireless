@@ -113,7 +113,10 @@ class OverrideStatusSensor(_OverrideEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         last = self._manager.last or {}
-        return {"at": last.get("at"), "settings": last.get("settings"), "refused": last.get("errors") or {}}
+        errors = last.get("errors") or {}
+        # Saved before v0.5.6 as {name: error}; now {serial: {"name", "error"}}.
+        refused = {(v.get("name") if isinstance(v, dict) else k): (v.get("error") if isinstance(v, dict) else v) for k, v in errors.items()}
+        return {"at": last.get("at"), "settings": last.get("settings"), "refused": refused, "refused_serials": [k for k, v in errors.items() if isinstance(v, dict)]}
 
 
 class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
@@ -131,13 +134,21 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        sh = self._manager.shelter or {}
-        data = self._manager.coordinator.data or {}
+        """On means shelter was requested; these say where it is confirmed and where it isn't."""
+        m = self._manager
+        sh = m.shelter or {}
+        report = m.zone_report()
+        problems = bool(report["open"] or report["unknown"] or report["unreachable"] or sh.get("failed"))
         return {
             "since": sh.get("since"),
-            "ventilation_on": [d.get("name") or s for s, d in data.items() if str(d.get("outsideVentilation", "")).lower() == "on"],
-            "refused": sh.get("failed") or [],
-            "not_restored_yet": [data.get(s, {}).get("name") or s for s in self._manager.restore],
+            "confirmed": m.shelter is not None and not problems,
+            "ventilation_off": report["closed"],
+            "ventilation_on": report["open"],
+            "ventilation_unknown": report["unknown"],
+            "unreachable": report["unreachable"],
+            "refused": sorted((sh.get("failed") or {}).values()),
+            "not_restored_yet": sorted(m._name(s) for s in m.restore),
+            "original_unknown": sorted(m._name(s) for s in m.unknown_originals),
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:

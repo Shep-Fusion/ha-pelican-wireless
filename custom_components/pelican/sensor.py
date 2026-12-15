@@ -18,7 +18,6 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
@@ -505,9 +504,12 @@ class PelicanLastRestartSensor(CoordinatorEntity[PelicanCoordinator], SensorEnti
     @property
     def native_value(self):
         uptime = parse_uptime(self._dev.get("uptime"))
-        if uptime is None:
+        sampled = self.coordinator.devices_at
+        if uptime is None or sampled is None:
             return self._restart
-        restart = (dt_util.utcnow() - uptime).replace(second=0, microsecond=0)
+        # Counted from when the uptime was read, so an outage that keeps old values doesn't
+        # look like a restart.
+        restart = (sampled - uptime).replace(second=0, microsecond=0)
         # Uptime is reported in steps, so small drifts are not a restart: keep the earlier time.
         if self._restart is None or abs((restart - self._restart).total_seconds()) > 900:
             self._restart = restart
@@ -518,6 +520,7 @@ class PelicanLastRestartSensor(CoordinatorEntity[PelicanCoordinator], SensorEnti
         d = self._dev
         return {
             "uptime": d.get("uptime"),
+            "uptime_read_at": self.coordinator.devices_at.isoformat(timespec="seconds") if self.coordinator.devices_at else None,
             "device_type": d.get("deviceType"),
             "model": d.get("modelNo"),
             "firmware": d.get("version"),

@@ -11,6 +11,7 @@ No Home Assistant imports, so it is easy to test.
 from __future__ import annotations
 
 import base64
+import json
 import re
 from typing import Any
 
@@ -18,6 +19,8 @@ import aiohttp
 
 MAX_ROWS_DEFAULT = 2000
 MAX_ROWS_LIMIT = 20000
+# Read at most this much of InfluxDB's answer: rows past max_rows are only cut after parsing.
+MAX_RESPONSE_BYTES = 20_000_000
 TIMEOUT_SECONDS = 60
 
 # Writes, schema changes and admin statements. Checked outside quoted text, as whole words.
@@ -116,10 +119,18 @@ async def run_query(
             ssl=ssl,
             timeout=aiohttp.ClientTimeout(total=TIMEOUT_SECONDS),
         ) as resp:
+            raw = b""
+            while len(raw) <= MAX_RESPONSE_BYTES and (chunk := await resp.content.read(65536)):
+                raw += chunk
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise HistoryError(
+                    f"InfluxDB's answer is over {MAX_RESPONSE_BYTES // 1_000_000} MB; "
+                    "narrow the query (a shorter time range, GROUP BY time(), or LIMIT)"
+                )
             try:
-                body = await resp.json(content_type=None)
+                body = json.loads(raw)
             except ValueError:
-                body = {"error": (await resp.text())[:300] or f"HTTP {resp.status}"}
+                body = {"error": raw[:300].decode(errors="replace") or f"HTTP {resp.status}"}
             if resp.status >= 400:
                 raise HistoryError(str((body or {}).get("error") or f"HTTP {resp.status}"))
     except (aiohttp.ClientError, TimeoutError) as err:
