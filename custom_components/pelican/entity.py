@@ -18,6 +18,11 @@ _DURATION = re.compile(
 _STAGE = re.compile(r"^(heat|cool)\W*stage\s*(\d)", re.IGNORECASE)
 
 
+def text(value: Any) -> str:
+    """A field Pelican normally returns as text; anything else (missing, nested) as ''."""
+    return value if isinstance(value, str) else ""
+
+
 def friendly_run_status(raw: str | None) -> str | None:
     """'Heat-Stage2' -> 'Heating – high (stage 2)'; unknown values are passed through."""
     if not isinstance(raw, str) or not raw:
@@ -37,7 +42,9 @@ def friendly_run_status(raw: str | None) -> str | None:
 
 def parse_uptime(value: str | None) -> timedelta | None:
     """Pelican uptime such as '+P9W2D13H42M0S' (ISO 8601 duration with weeks) as a timedelta."""
-    m = _DURATION.match((value or "").strip())
+    if not isinstance(value, str):
+        return None
+    m = _DURATION.match(value.strip())
     if not m or not any(m.groupdict().values()):
         return None
     g = {k: int(v or 0) for k, v in m.groupdict().items()}
@@ -63,7 +70,7 @@ def remote_value(d: dict[str, Any], kind: str) -> float | None:
         if kind.lower() in remote["type"].lower():
             try:
                 return float(remote.get("value", ""))
-            except ValueError:
+            except (TypeError, ValueError):
                 return None
     return None
 
@@ -120,10 +127,10 @@ def thermostat_device_info(coordinator: PelicanCoordinator, serial: str) -> Devi
     controller = d.get("zoneController")
     return DeviceInfo(
         identifiers={(DOMAIN, serial)},
-        name=d.get("name") or serial,
+        name=text(d.get("name")) or serial,
         manufacturer="Pelican Wireless",
-        model=d.get("modelNo") or None,
-        sw_version=d.get("version") or None,
+        model=text(d.get("modelNo")) or None,
+        sw_version=text(d.get("version")) or None,
         serial_number=serial,
         via_device_id=coordinator.controller_device_ids.get(controller) if isinstance(controller, str) else None,
     )

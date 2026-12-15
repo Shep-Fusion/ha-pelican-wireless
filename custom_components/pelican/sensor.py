@@ -34,6 +34,7 @@ from .entity import (
     parse_uptime,
     remote_value,
     remotes,
+    text,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,7 +76,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     for serial, c in coordinator.controllers.items():
         entities += _controller_entities(coordinator, serial, c)
     for serial in coordinator.devices:
-        entities.append(PelicanLastRestartSensor(coordinator, serial))
+        try:
+            entities.append(PelicanLastRestartSensor(coordinator, serial))
+        except Exception:  # noqa: BLE001 - a device whose data isn't as expected is skipped, not every sensor
+            _LOGGER.warning("Pelican: skipped the Last restart sensor of %s, its data was not as expected", serial, exc_info=True)
     async_add_entities(entities)
 
 
@@ -220,7 +224,7 @@ class PelicanRemoteSensor(PelicanEntity, SensorEntity):
             if remote["name"] == self._remote and remote["type"] == self._kind:
                 try:
                     return float(remote.get("value", ""))
-                except ValueError:
+                except (TypeError, ValueError):
                     return None
         return None
 
@@ -483,14 +487,14 @@ class PelicanLastRestartSensor(CoordinatorEntity[PelicanCoordinator], SensorEnti
         elif serial in coordinator.controllers:
             self._attr_device_info = controller_device_info(serial, coordinator.controllers[serial])
         else:
-            kind = _DEVICE_TYPES.get(str(d.get("deviceType")), d.get("deviceType") or "Device")
-            model = d.get("modelNo") or None
+            kind = _DEVICE_TYPES.get(text(d.get("deviceType")), text(d.get("deviceType")) or "Device")
+            model = text(d.get("modelNo")) or None
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, serial)},
-                name=d.get("name") or f"Pelican {kind.lower()}" + (f" ({model})" if model else ""),
+                name=text(d.get("name")) or f"Pelican {kind.lower()}" + (f" ({model})" if model else ""),
                 manufacturer="Pelican Wireless",
                 model=model,
-                sw_version=d.get("version") or None,
+                sw_version=text(d.get("version")) or None,
                 serial_number=serial,
             )
 

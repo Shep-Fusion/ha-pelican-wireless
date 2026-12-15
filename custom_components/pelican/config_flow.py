@@ -77,6 +77,39 @@ class PelicanConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user", data_schema=SCHEMA, errors=errors, description_placeholders=placeholders
         )
 
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        """Pelican rejected the stored login: ask for it again, keeping groups and settings."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        entry = self._get_reauth_entry()
+        site = entry.data[CONF_SITE]
+        errors: dict[str, str] = {}
+        placeholders = {"site": site, "error": ""}
+        if user_input is not None:
+            api = PelicanApi(
+                async_get_clientsession(self.hass), site, user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
+            )
+            try:
+                await api.get_thermostats()
+            except PelicanAuthError as err:
+                _LOGGER.warning("Pelican rejected the new login for site %s: %s", site, err)
+                errors["base"] = "invalid_auth"
+            except PelicanError as err:
+                errors["base"] = "cannot_connect"
+                placeholders["error"] = str(err)
+            else:
+                return self.async_update_reload_and_abort(entry, data_updates=user_input)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_USERNAME, default=entry.data.get(CONF_USERNAME, "")): str,
+                vol.Required(CONF_PASSWORD): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="reauth_confirm", data_schema=schema, errors=errors, description_placeholders=placeholders
+        )
+
 
 DEFAULT_OCCUPIED = {"system": "Auto", "heat": 68, "cool": 74, "fan": "Auto"}
 DEFAULT_UNOCCUPIED = {"system": "Off", "heat": 55, "cool": 90, "fan": "Auto"}

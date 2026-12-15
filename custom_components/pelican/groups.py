@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -152,9 +153,12 @@ class GroupManager:
     async def _read_week(self, entity_id: str) -> dict[str, list[dict[str, Any]]]:
         if self.hass.states.get(entity_id) is None:
             raise ScheduleError(f"The schedule helper {entity_id} doesn't exist")
-        resp = await self.hass.services.async_call(
-            "schedule", "get_schedule", {"entity_id": entity_id}, blocking=True, return_response=True
-        )
+        try:
+            resp = await self.hass.services.async_call(
+                "schedule", "get_schedule", {"entity_id": entity_id}, blocking=True, return_response=True
+            )
+        except HomeAssistantError as err:
+            raise ScheduleError(f"Couldn't read the schedule helper {entity_id}: {err}") from err
         week = (resp or {}).get(entity_id)
         if not isinstance(week, dict):
             raise ScheduleError(f"Couldn't read the schedule helper {entity_id}")
@@ -170,8 +174,16 @@ class GroupManager:
         return [s for s in group.get("thermostats", []) if s in data]
 
     async def _sync_group(self, group: dict[str, Any], force: bool) -> None:
+        """Sync one group; no error, expected or not, leaves it stuck at Pushing or stops the others."""
+        status = self.status.setdefault(group["id"], {})
+        try:
+            await self._sync_group_inner(group, force, status)
+        except Exception as err:  # noqa: BLE001
+            status.update(state="Error", error=f"Unexpected error: {err}")
+            _LOGGER.exception("Pelican group %s: sync failed", group.get("name"))
+
+    async def _sync_group_inner(self, group: dict[str, Any], force: bool, status: dict[str, Any]) -> None:
         gid = group["id"]
-        status = self.status.setdefault(gid, {})
         entity_id = group.get("schedule_entity")
         if not entity_id:
             status.update(state="No schedule helper", error=None)
@@ -192,7 +204,10 @@ class GroupManager:
             s for s in members
             if data[s].get("scheduleName") != name or str(data[s].get("schedule", "On")).lower() == "off"
         ]
-        removed = [s for s in prev.get("zones", []) if s not in members]
+        # Removed means taken out of the group, not missing from this poll's data (a thermostat
+        # Pelican left out of one answer must not be moved off its schedule).
+        configured = set(group.get("thermostats", []))
+        removed = [s for s in prev.get("zones", []) if s not in configured]
         if not force and same_schedule and prev.get("days") == days and not off_schedule and not removed:
             status.update(state="In sync", error=None, last_push=prev.get("last_push"))
             status["plan"] = {d: describe_day(t) for d, t in days.items()}
@@ -220,28 +235,6 @@ class GroupManager:
                 left_over = MAX_SET_TIMES if force or old is None and same_schedule else len(old or [])
                 for n in range(len(days[day]) + 1, left_over + 1):
                     await api.set_raw("SharedSchedule", f"name:{name};dayOfWeek:{day};setTime:{n};", "delete:Yes;")
-
-            # Put the group's thermostats on the schedule. Pelican doesn't apply a schedule's
-            # current settings when a thermostat joins it (only at the next set time), so apply
-            # them directly too.
-            now_settings = settings_at(days[today], _minute_now())
-            apply_to = set(off_schedule) | (set(members) if today in changed_days else set())
-            for serial in members:
-                values: dict[str, Any] = {}
-                if serial in off_schedule:
-                    values["schedule"] = name
-                if serial in apply_to:
-                    values.update(now_settings)
-                if values:
-                    await api.set_attributes(serial, clamp(data.get(serial, {}), values))
-
-            for serial in removed:
-                if self.fallback:
-                    await api.set_attributes(serial, {"schedule": self.fallback})
-
-            old_name = prev.get("pelican")
-            if old_name and old_name != name:
-                await self._delete_pelican_schedule(old_name, [s for s in prev.get("zones", []) if s not in members])
         except PelicanError as err:
             status.update(state="Error", error=f"Pelican refused part of the push: {err}")
             _LOGGER.warning("Pelican group %s: push failed: %s", group["name"], err)
@@ -250,10 +243,54 @@ class GroupManager:
             await self._save()
             return
 
+        # Put the group's thermostats on the schedule. Pelican doesn't apply a schedule's current
+        # settings when a thermostat joins it (only at the next set time), so apply them directly too.
+        # The week is written. Thermostats one by one: one that refuses (say it's offline) is
+        # reported and retried at the next sync, without writing the week again.
+        refused: dict[str, str] = {}
+        now_settings = settings_at(days[today], _minute_now())
+        apply_to = set(off_schedule) | (set(members) if today in changed_days else set())
+        for serial in members:
+            values: dict[str, Any] = {}
+            if serial in off_schedule:
+                values["schedule"] = name
+            if serial in apply_to:
+                values.update(now_settings)
+            if values:
+                try:
+                    await api.set_attributes(serial, clamp(data.get(serial, {}), values))
+                except PelicanError as err:
+                    refused[serial] = str(err)
+
+        # Group members missing from this poll's data stay in the record (they weren't removed).
+        missing = [z for z in prev.get("zones", []) if z in configured and z not in members]
+        not_moved: list[str] = []
+        for serial in removed:
+            if not self.fallback:
+                continue
+            try:
+                await api.set_attributes(serial, {"schedule": self.fallback})
+            except PelicanError as err:
+                refused[serial] = str(err)
+                not_moved.append(serial)  # kept in the record, so the next sync tries again
+
+        old_name = prev.get("pelican")
+        if old_name and old_name != name:
+            try:
+                await self._delete_pelican_schedule(old_name, [s for s in prev.get("zones", []) if s not in members])
+            except PelicanError as err:
+                _LOGGER.warning("Pelican group %s: couldn't clean up its old schedule %s: %s", group["name"], old_name, err)
+
         stamp = dt_util.now().isoformat(timespec="seconds")
-        self.pushed[gid] = {"pelican": name, "days": days, "zones": members, "last_push": stamp}
+        self.pushed[gid] = {"pelican": name, "days": days, "zones": members + not_moved + missing, "last_push": stamp}
         await self._save()
-        status.update(state="In sync", error=None, last_push=stamp)
+        if refused:
+            names = {s: (data.get(s) or {}).get("name") or s for s in refused}
+            error = "; ".join(f"{names[s]}: {e}" for s, e in refused.items())
+            status.update(state="Partly in sync", error=f"Refused, retrying at the next sync: {error}", last_push=stamp)
+            _LOGGER.warning("Pelican group %s: %s", group["name"], status["error"])
+        else:
+            status.update(state="In sync", error=None, last_push=stamp)
         status["plan"] = {d: describe_day(t) for d, t in days.items()}
         _LOGGER.info(
             "Pelican group %s: pushed %s to schedule %s for %d thermostats",

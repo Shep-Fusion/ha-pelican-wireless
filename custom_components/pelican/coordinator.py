@@ -20,6 +20,7 @@ from .const import (
     DOMAIN,
     EXTRA_ATTRS,
     READ_ATTRS,
+    AUTH_FAILURES_BEFORE_REAUTH,
     CONTROLLER_STALE_POLLS,
     SCAN_INTERVAL_SECONDS,
     WATCHED_SETTINGS,
@@ -56,6 +57,8 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # Every device on the site with its uptime, refreshed every few minutes: {serialNo: {attr: value}}.
         self.devices: dict[str, dict[str, Any]] = {}
         self._devices_fetched: float | None = None
+        # Polls in a row that Pelican answered with a login error.
+        self._auth_failures = 0
         # Faster polling for a while after a change: monotonic time it ends, or None.
         self._boost_until: float | None = None
 
@@ -105,10 +108,11 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             return
         self._devices_fetched = time.monotonic()
         try:
-            self.devices = await self.api.get_devices()
+            raw = await self.api.get_devices()
+            self.devices = {s: d for s, d in raw.items() if isinstance(s, str) and isinstance(d, dict)}
         except PelicanAuthError:
             raise
-        except PelicanError as err:
+        except Exception as err:  # noqa: BLE001 - optional data: no surprise in it may stop the thermostats
             _LOGGER.debug("Pelican device list unavailable, keeping last values: %s", err)
 
     async def _refresh_controllers(self) -> None:
@@ -147,7 +151,17 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             self._controller_error_logged = True
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
-        data = await self._fetch()
+        try:
+            data = await self._fetch()
+        except ConfigEntryAuthFailed:
+            # Only a login error twice in a row asks for the password again (which stops polling
+            # until it is entered): one odd reply, such as a maintenance message, is just a failed poll.
+            # At setup (no data yet) a login error asks straight away.
+            self._auth_failures += 1
+            if self.data is not None and self._auth_failures < AUTH_FAILURES_BEFORE_REAUTH:
+                raise UpdateFailed("Pelican reported a login error; trying again at the next poll") from None
+            raise
+        self._auth_failures = 0
         self._update_boost(data)
         return data
 

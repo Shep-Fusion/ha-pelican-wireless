@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import PelicanError
 from .coordinator import PelicanCoordinator
-from .entity import PelicanEntity
+from .entity import PelicanEntity, text
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -31,7 +31,7 @@ class PelicanKeypadLock(PelicanEntity, LockEntity):
 
     @property
     def is_locked(self) -> bool | None:
-        return {"Off": True, "On": False}.get(self._d.get("frontKeypad", ""))
+        return {"Off": True, "On": False}.get(text(self._d.get("frontKeypad")))
 
     async def _set(self, value: str) -> None:
         try:

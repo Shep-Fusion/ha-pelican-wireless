@@ -20,7 +20,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import PelicanError
 from .coordinator import PelicanCoordinator
-from .entity import PelicanEntity
+from .entity import PelicanEntity, text
 
 MODE_TO_HA = {"Off": HVACMode.OFF, "Heat": HVACMode.HEAT, "Cool": HVACMode.COOL, "Auto": HVACMode.HEAT_COOL}
 HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
@@ -34,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 def _num(value: str | None) -> float | None:
     try:
         return float(value) if value not in (None, "") else None
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -63,11 +63,11 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        return MODE_TO_HA.get(self._d.get("system", ""))
+        return MODE_TO_HA.get(text(self._d.get("system")))
 
     @property
     def hvac_action(self) -> HVACAction | None:
-        run = self._d.get("runStatus", "")
+        run = text(self._d.get("runStatus"))
         if run.startswith("Heat"):
             return HVACAction.HEATING
         if run.startswith("Cool"):
@@ -113,7 +113,7 @@ class PelicanThermostat(PelicanEntity, ClimateEntity):
 
     @property
     def fan_mode(self) -> str | None:
-        return (self._d.get("fan") or "").lower() or None
+        return text(self._d.get("fan")).lower() or None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

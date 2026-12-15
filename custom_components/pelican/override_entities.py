@@ -137,6 +137,7 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
             "since": sh.get("since"),
             "ventilation_on": [d.get("name") or s for s, d in data.items() if str(d.get("outsideVentilation", "")).lower() == "on"],
             "refused": sh.get("failed") or [],
+            "not_restored_yet": [data.get(s, {}).get("name") or s for s in self._manager.restore],
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
