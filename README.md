@@ -70,7 +70,7 @@ It only reads, never changes anything, and logs in to the website with the same 
 Turn on **Public emergency alerts (FEMA IPAWS)** under **Configure → Settings** to read FEMA's open IPAWS All-Hazards Information Feed: the same official alerts that reach phones (WEA), TV and radio (EAS) and weather radio. The feed is free and needs no account or PIN.
 
 - **Counties:** enter six-digit SAME codes, separated by commas: a 0 followed by the county's 5-digit FIPS code (for example `048201`). Alerts naming these counties are listed. Leave it empty to list only alerts whose mapped area covers Home Assistant's Home location.
-- **Active alerts** sensor: how many alerts are active, with each alert's event, event codes (SAME/NWS), response type (for example `Shelter` or `Evacuate`), headline, severity, area, instruction and expiry as attributes.
+- **Active alerts** sensor: how many alerts are active, with each alert's event, event codes (SAME/NWS), response type (for example `Shelter` or `Evacuate`), distance in miles from the Home location to the alert's drawn area (0 inside it), headline, severity, area, instruction and expiry as attributes.
 - **Alert at this building** indicator: on while an alert's polygon or circle covers the Home location, or while an alert covers a whole listed county.
 - **`pelican_public_alert` event:** fired once for each new alert, with the same fields plus `at_building`, for automations (for example, post it to Slack or close outside air when a shelter-in-place order covers the building).
 - **Use FEMA's test feed:** for trying it out. FEMA's test feed carries made-up alerts, which are listed whatever their area. Turn it off for real alerts.

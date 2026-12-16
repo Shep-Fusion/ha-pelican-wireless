@@ -186,6 +186,38 @@ def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 6371.0 * 2 * math.asin(math.sqrt(a))
 
 
+def _segment_km(home: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Shortest distance from home to the segment a-b, on a flat local map (fine at these scales)."""
+    k_lat, k_lon = 110.574, 111.320 * math.cos(math.radians(home[0]))
+    ax, ay = (a[1] - home[1]) * k_lon, (a[0] - home[0]) * k_lat
+    bx, by = (b[1] - home[1]) * k_lon, (b[0] - home[0]) * k_lat
+    dx, dy = bx - ax, by - ay
+    length = dx * dx + dy * dy
+    t = 0.0 if length == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def distance_km(alert: dict[str, Any], home: tuple[float, float] | None) -> float | None:
+    """How far home is from the nearest edge of the alert's drawn areas: 0 inside one.
+
+    None without a home location or without any polygon or circle (a whole-county alert).
+    """
+    if home is None:
+        return None
+    best: float | None = None
+    for area in alert["areas"]:
+        for poly in area["polygons"]:
+            if _in_polygon(home[0], home[1], poly):
+                return 0.0
+            edges = list(zip(poly, poly[1:] + poly[:1]))
+            d = min(_segment_km(home, a, b) for a, b in edges)
+            best = d if best is None else min(best, d)
+        for lat, lon, radius in area["circles"]:
+            d = max(0.0, _km(home[0], home[1], lat, lon) - radius)
+            best = d if best is None else min(best, d)
+    return best
+
+
 def coverage(alert: dict[str, Any], codes: list[str], home: tuple[float, float] | None) -> tuple[bool, bool]:
     """(in_area, at_home) for an alert.
 
@@ -242,7 +274,7 @@ def merge(
         in_area, at_home = coverage(alert, codes, home)
         if not (in_area or everything):
             continue
-        stored = {**alert, "in_area": in_area, "at_home": at_home}
+        stored = {**alert, "in_area": in_area, "at_home": at_home, "distance_km": distance_km(alert, home)}
         active[alert["identifier"]] = stored
         added.append(stored)
     for identifier in [i for i, a in active.items() if a["expires"] and a["expires"] <= now]:
@@ -264,6 +296,7 @@ def summary(alert: dict[str, Any]) -> dict[str, Any]:
         "sender_name": alert["sender_name"],
         "area": "; ".join(a["description"] for a in alert["areas"] if a["description"]),
         "at_building": alert["at_home"],
+        "distance_mi": None if alert.get("distance_km") is None else round(alert["distance_km"] * 0.621371, 2),
         "sent": alert["sent"].isoformat() if alert["sent"] else None,
         "expires": alert["expires"].isoformat() if alert["expires"] else None,
         "instruction": alert["instruction"],

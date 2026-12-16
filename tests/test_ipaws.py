@@ -204,3 +204,27 @@ async def test_fetch_from_local_server():
     finally:
         ipaws.FEED_URLS.update(original)
         await server.close()
+
+
+def test_distance_to_drawn_area():
+    def dist(**kwargs):
+        (a,) = ipaws.parse_alerts(feed(cap("D", **kwargs)))
+        return ipaws.distance_km(a, HOME)
+
+    assert dist(polygon=SQUARE) == 0.0  # inside
+    # A square whose west edge is 0.05 degrees of longitude east of home: about 4.26 km at 40 N.
+    east = "39.5,-99.95 39.5,-99.0 40.5,-99.0 40.5,-99.95 39.5,-99.95"
+    assert dist(polygon=east) == pytest.approx(4.26, abs=0.05)
+    assert dist(circle="40.0,-100.1 5") == pytest.approx(3.53, abs=0.05)  # ~8.53 km to centre, 5 km radius
+    assert dist(same=("099001",)) is None  # no shape: whole county
+    (a,) = ipaws.parse_alerts(feed(cap("D", polygon=SQUARE)))
+    assert ipaws.distance_km(a, None) is None
+
+
+def test_summary_reports_miles():
+    active: dict = {}
+    east = "39.5,-99.95 39.5,-99.0 40.5,-99.0 40.5,-99.95 39.5,-99.95"
+    ipaws.merge(active, ipaws.parse_alerts(feed(cap("N", polygon=east))), ["099001"], HOME, NOW)
+    s = ipaws.summary(active["N"])
+    assert s["at_building"] is False and s["distance_mi"] == pytest.approx(2.65, abs=0.05)
+    assert ipaws.summary({**active["N"], "distance_km": None})["distance_mi"] is None
