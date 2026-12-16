@@ -47,7 +47,8 @@ def cap(
         f'<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><identifier>{identifier}</identifier>'
         f"<sender>test@example.org</sender><sent>{sent.isoformat()}</sent><status>{status}</status>"
         f"<msgType>{msg_type}</msgType><scope>{scope}</scope>{refs}{es}"
-        f"<info><language>en-US</language><event>{event}</event><severity>Extreme</severity>"
+        f"<info><language>en-US</language><event>{event}</event><responseType>Shelter</responseType>"
+        "<eventCode><valueName>SAME</valueName><value>spw</value></eventCode><severity>Extreme</severity>"
         f"<urgency>Immediate</urgency><certainty>Observed</certainty><senderName>Example County</senderName>"
         f"<headline>{event} for {identifier}</headline><description>What happened.</description>"
         f"<instruction>Stay inside.</instruction><expires>{expires.isoformat()}</expires>"
@@ -71,6 +72,7 @@ def test_parse_reads_english_info_and_area():
     assert a["areas"][0]["same"] == ["099001"]
     assert len(a["areas"][0]["polygons"][0]) == 5
     assert a["expires"] == NOW + timedelta(hours=1)
+    assert a["response_types"] == ["Shelter"] and a["event_codes"] == ["SPW"]
 
 
 def test_parse_rejects_non_xml():
@@ -168,6 +170,7 @@ def test_store_round_trip_and_summary():
     assert restored["A"]["expires"] == active["A"]["expires"]
     assert ipaws.coverage(restored["A"], [], HOME) == (True, True)
     s = ipaws.summary(restored["A"])
+    assert s["response_types"] == ["Shelter"] and s["event_codes"] == ["SPW"]
     assert s["at_building"] is True and s["area"] == "Example area" and s["expires"].startswith("2030-03-01T19:00")
     assert ipaws.from_store([{"broken": True}]) == {}
 
