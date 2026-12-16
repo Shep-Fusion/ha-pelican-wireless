@@ -131,6 +131,12 @@ def parse_alerts(xml_text: str) -> list[dict[str, Any]]:
                 "scope": _text(el, "scope"),
                 "references": [r.split(",")[1] for r in _text(el, "references").split() if r.count(",") >= 2],
                 "event": _text(info, "event"),
+                "event_codes": sorted(
+                    {_text(c, "value").upper() for c in (info.findall("cap:eventCode", _NS) if info is not None else []) if _text(c, "value")}
+                ),
+                "response_types": [
+                    (r.text or "").strip() for r in (info.findall("cap:responseType", _NS) if info is not None else []) if r.text
+                ],
                 "headline": _text(info, "headline"),
                 "description": _text(info, "description")[:TEXT_LIMIT],
                 "instruction": _text(info, "instruction")[:TEXT_LIMIT],
@@ -249,6 +255,8 @@ def summary(alert: dict[str, Any]) -> dict[str, Any]:
     return {
         "identifier": alert["identifier"],
         "event": alert["event"],
+        "event_codes": alert.get("event_codes", []),
+        "response_types": alert.get("response_types", []),
         "headline": alert["headline"],
         "severity": alert["severity"],
         "urgency": alert["urgency"],
