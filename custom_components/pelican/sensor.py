@@ -23,6 +23,7 @@ from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
 from .group_entities import GroupStatusSensor
 from .override_entities import override_entities
+from .ipaws_entities import PublicAlertsSensor
 from .web_entities import web_sensors
 from .entity import (
     PelicanControllerEntity,
@@ -93,6 +94,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         entities += web_sensors(
             coordinator.web, entry.entry_id, list(coordinator.data), list(coordinator.controller_device_ids)
         )
+    if coordinator.ipaws is not None:
+        entities.append(PublicAlertsSensor(coordinator.ipaws, entry.entry_id))
     async_add_entities(entities)
 
 

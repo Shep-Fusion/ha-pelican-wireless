@@ -16,7 +16,19 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PelicanApi, PelicanAuthError, PelicanError
-from .const import CONF_FALLBACK, CONF_GROUPS, CONF_SITE, CONF_WEB, DOMAIN, FAN_CHOICES, SYSTEM_CHOICES
+from .const import (
+    CONF_FALLBACK,
+    CONF_GROUPS,
+    CONF_IPAWS,
+    CONF_IPAWS_CODES,
+    CONF_IPAWS_TEST,
+    CONF_SITE,
+    CONF_WEB,
+    DOMAIN,
+    FAN_CHOICES,
+    SYSTEM_CHOICES,
+)
+from .ipaws import parse_codes
 from .groups import read_week
 from .schedule import ScheduleError, group_settings, week_set_times
 
@@ -264,20 +276,38 @@ class PelicanOptionsFlow(OptionsFlow):
         return None
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        options = self.config_entry.options
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self._save(
-                **{
-                    CONF_FALLBACK: (user_input.get(CONF_FALLBACK) or "").strip(),
-                    CONF_WEB: bool(user_input.get(CONF_WEB, False)),
-                }
-            )
-        current = self.config_entry.options.get(CONF_FALLBACK, "")
+            raw_codes = (user_input.get(CONF_IPAWS_CODES) or "").strip()
+            codes = parse_codes(raw_codes)
+            if user_input.get(CONF_IPAWS) and not user_input.get(CONF_IPAWS_TEST) and not codes and not (
+                self.hass.config.latitude or self.hass.config.longitude
+            ):
+                errors[CONF_IPAWS_CODES] = "no_alert_area"
+            else:
+                return self._save(
+                    **{
+                        CONF_FALLBACK: (user_input.get(CONF_FALLBACK) or "").strip(),
+                        CONF_WEB: bool(user_input.get(CONF_WEB, False)),
+                        CONF_IPAWS: bool(user_input.get(CONF_IPAWS, False)),
+                        CONF_IPAWS_CODES: ", ".join(codes),
+                        CONF_IPAWS_TEST: bool(user_input.get(CONF_IPAWS_TEST, False)),
+                    }
+                )
+        values = {**options, **(user_input or {})}
         return self.async_show_form(
             step_id="settings",
+            errors=errors,
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_FALLBACK, description={"suggested_value": current}): selector.TextSelector(),
-                    vol.Optional(CONF_WEB, default=bool(self.config_entry.options.get(CONF_WEB, False))): selector.BooleanSelector(),
+                    vol.Optional(CONF_FALLBACK, description={"suggested_value": values.get(CONF_FALLBACK, "")}): selector.TextSelector(),
+                    vol.Optional(CONF_WEB, default=bool(values.get(CONF_WEB, False))): selector.BooleanSelector(),
+                    vol.Optional(CONF_IPAWS, default=bool(values.get(CONF_IPAWS, False))): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_IPAWS_CODES, description={"suggested_value": values.get(CONF_IPAWS_CODES, "")}
+                    ): selector.TextSelector(),
+                    vol.Optional(CONF_IPAWS_TEST, default=bool(values.get(CONF_IPAWS_TEST, False))): selector.BooleanSelector(),
                 }
             ),
         )

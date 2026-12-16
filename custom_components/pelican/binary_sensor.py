@@ -1,4 +1,4 @@
-"""Damper open/closed indicator for Pelican zones."""
+"""Damper open/closed indicator for Pelican zones, and the optional public-alert indicator."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import PelicanCoordinator
 from .entity import PelicanEntity, remote_value, remotes
+from .ipaws_entities import BuildingAlertBinarySensor
 from .web_entities import web_binary_sensors
 
 
@@ -21,6 +22,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     ]
     if coordinator.web is not None:
         entities += web_binary_sensors(coordinator.web, list(coordinator.controller_device_ids))
+    if coordinator.ipaws is not None:
+        entities.append(BuildingAlertBinarySensor(coordinator.ipaws, entry.entry_id))
     async_add_entities(entities)
 
 
