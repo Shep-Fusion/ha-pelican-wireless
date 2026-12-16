@@ -65,6 +65,18 @@ Pelican's documented API can't read schedules back or show a rooftop unit's indi
 
 It only reads, never changes anything, and logs in to the website with the same username and password. Rooftop unit outputs are read every 5 minutes, schedules and holidays every 30. The website's pages are not a published API: if Pelican changes them, only these extra entities become unavailable; thermostats, schedule groups and Override all keep working through the API.
 
+## Public emergency alerts (optional)
+
+Turn on **Public emergency alerts (FEMA IPAWS)** under **Configure → Settings** to read FEMA's open IPAWS All-Hazards Information Feed: the same official alerts that reach phones (WEA), TV and radio (EAS) and weather radio. The feed is free and needs no account or PIN.
+
+- **Counties:** enter six-digit SAME codes, separated by commas: a 0 followed by the county's 5-digit FIPS code (for example `048201`). Alerts naming these counties are listed. Leave it empty to list only alerts whose mapped area covers Home Assistant's Home location.
+- **Active alerts** sensor: how many alerts are active, with each alert's event, headline, severity, area, instruction and expiry as attributes.
+- **Alert at this building** indicator: on while an alert's polygon or circle covers the Home location, or while an alert covers a whole listed county.
+- **`pelican_public_alert` event:** fired once for each new alert, with the same fields plus `at_building`, for automations (for example, post it to Slack or close outside air when a shelter-in-place order covers the building).
+- **Use FEMA's test feed:** for trying it out. FEMA's test feed carries made-up alerts, which are listed whatever their area. Turn it off for real alerts.
+
+The feed is read every two minutes, the most often FEMA asks for. Updates and cancellations retire the alerts they replace, and alerts drop off when they expire. Active alerts survive a restart. Alerts are shown as issued: FEMA's usage policy is not to change their meaning or use them for advertising.
+
 ## Long-term history
 
 Home Assistant keeps detailed history for about 10 days. If the **InfluxDB** integration (v1, for example with the InfluxDB app) records Home Assistant's states, `pelican.history_query` (administrators only) reads that long history: one InfluxQL `SELECT` or `SHOW` statement at a time, using the InfluxDB integration's own connection. Writes, `SELECT ... INTO` and admin statements are refused. Up to 2000 rows are returned by default (`max_rows`, at most 20000), and answers over 5 MB are refused; summarize long ranges with `GROUP BY time(...)`.

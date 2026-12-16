@@ -245,11 +245,17 @@
         "title": "Settings",
         "data": {
           "fallback_schedule": "Schedule for thermostats taken out of a group",
-          "web_details": "Read extra details from the Pelican website"
+          "web_details": "Read extra details from the Pelican website",
+          "public_alerts": "Public emergency alerts (FEMA IPAWS)",
+          "public_alert_counties": "Counties for public alerts (SAME codes)",
+          "public_alert_test_feed": "Use FEMA's test feed"
         },
         "data_description": {
           "fallback_schedule": "The name of an existing Pelican shared schedule, exactly as the Pelican app shows it. Leave empty to leave such thermostats on the group's schedule until you change them.",
-          "web_details": "Reads, never changes: the rooftop unit's fan speed, economizer enable and self-test, which schedule each thermostat is on, the shared and holiday schedules, and upcoming holidays. Uses Pelican's own website pages, which are not a published API and could change; if they do, only these extra entities stop working."
+          "web_details": "Reads, never changes: the rooftop unit's fan speed, economizer enable and self-test, which schedule each thermostat is on, the shared and holiday schedules, and upcoming holidays. Uses Pelican's own website pages, which are not a published API and could change; if they do, only these extra entities stop working.",
+          "public_alerts": "Reads FEMA's open IPAWS alert feed every two minutes: the same official alerts that reach phones, TV, radio and weather radio. No account or PIN is needed. Adds an \"Active alerts\" sensor, an \"Alert at this building\" indicator for alerts whose area covers your Home location, and a pelican_public_alert event for automations.",
+          "public_alert_counties": "Six-digit SAME county codes, separated by commas: 0 followed by the county's 5-digit FIPS code (for example 048201). Alerts for these counties are listed. Leave empty to list only alerts whose mapped area covers your Home location.",
+          "public_alert_test_feed": "For trying it out: reads FEMA's test feed, whose made-up test alerts are listed whatever their area. Turn this off for real alerts."
         }
       }
     },
@@ -257,7 +263,8 @@
       "name_required": "Give the group a name.",
       "name_taken": "Another group already has this name.",
       "thermostat_taken": "These thermostats are already in another group: {taken}",
-      "invalid_settings": "These settings can't be pushed to Pelican: {error}"
+      "invalid_settings": "These settings can't be pushed to Pelican: {error}",
+      "no_alert_area": "Enter at least one county code, or set your Home location in Settings > System > General."
     }
   }
 }

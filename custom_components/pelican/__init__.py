@@ -14,10 +14,12 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession, asy
 from homeassistant.helpers.event import async_call_later
 
 from .api import PelicanApi
-from .const import CONF_GROUPS, CONF_SITE, CONF_WEB, DOMAIN
+from .const import CONF_GROUPS, CONF_IPAWS, CONF_IPAWS_CODES, CONF_IPAWS_TEST, CONF_SITE, CONF_WEB, DOMAIN
 from .coordinator import PelicanCoordinator
 from .entity import controller_device_info, remotes
 from .groups import GroupManager
+from .ipaws import parse_codes
+from .ipaws_coordinator import IpawsCoordinator
 from .override import OverrideManager
 from .services import async_setup_services
 from .web import PelicanWeb
@@ -97,10 +99,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.web = PelicanWebCoordinator(hass, entry, web, list(coordinator.controller_device_ids))
         await coordinator.web.async_refresh()  # never blocks setup: its entities are unavailable until it works
 
+    # Optional public emergency alerts from FEMA's open IPAWS feed (no Pelican login involved).
+    if entry.options.get(CONF_IPAWS):
+        coordinator.ipaws = IpawsCoordinator(
+            hass,
+            entry,
+            parse_codes(entry.options.get(CONF_IPAWS_CODES, "")),
+            bool(entry.options.get(CONF_IPAWS_TEST, False)),
+        )
+        await coordinator.ipaws.async_refresh()  # never blocks setup: its entities are unavailable until it works
+
     # Devices of schedule groups that were deleted.
     group_ids = {f"group_{g['id']}" for g in entry.options.get(CONF_GROUPS, [])}
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if any(d == DOMAIN and i.startswith("group_") and i not in group_ids for d, i in device.identifiers):
+            devices.async_remove_device(device.id)
+        elif coordinator.ipaws is None and (DOMAIN, f"{entry.entry_id}_ipaws") in device.identifiers:
             devices.async_remove_device(device.id)
 
     await coordinator.override.async_start()

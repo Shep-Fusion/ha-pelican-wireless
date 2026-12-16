@@ -48,6 +48,7 @@ class PelicanCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.override: Any = None
         # Optional website details (PelicanWebCoordinator), or None.
         self.web: Any = None
+        self.ipaws: Any = None
         self.site = site
         self.attrs: list[str] = READ_ATTRS + EXTRA_ATTRS
         self._discovered = False
