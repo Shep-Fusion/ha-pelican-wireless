@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import ipaws
-from .const import DOMAIN, EVENT_PUBLIC_ALERT, IPAWS_POLL_SECONDS
+from .const import DOMAIN, EVENT_PUBLIC_ALERT, EVENT_PUBLIC_ALERT_ENDED, IPAWS_POLL_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 _OVERLAP = timedelta(minutes=2)  # re-ask a little before the last poll, so nothing falls in a gap
@@ -58,11 +58,18 @@ class IpawsCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             incoming = await ipaws.fetch(async_get_clientsession(self.hass), self._environment, since)
         except ipaws.IpawsError as err:
             raise UpdateFailed(str(err)) from err
-        added = ipaws.merge(self._active, incoming, self.codes, self._home(), now, everything=self.test_feed)
+        ended: list[dict[str, Any]] = []
+        added = ipaws.merge(self._active, incoming, self.codes, self._home(), now, everything=self.test_feed, ended=ended)
         self._since = now - _OVERLAP
         for alert in added:
             _LOGGER.info("Public alert: %s (%s)", alert["headline"] or alert["event"], alert["sender_name"])
             self.hass.bus.async_fire(EVENT_PUBLIC_ALERT, {**ipaws.summary(alert), "test_feed": self.test_feed})
+        for alert in ended:
+            _LOGGER.info("Public alert %s: %s (%s)", alert["msg_type"].lower(), alert["headline"] or alert["event"], alert["sender_name"])
+            self.hass.bus.async_fire(
+                EVENT_PUBLIC_ALERT_ENDED,
+                {**ipaws.summary(alert), "in_area": alert["in_area"], "test_feed": self.test_feed},
+            )
         self._store.async_delay_save(
             lambda: {"environment": self._environment, "active": ipaws.to_store(self._active)}, 5
         )

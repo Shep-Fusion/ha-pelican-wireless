@@ -12,7 +12,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .ipaws_coordinator import IpawsCoordinator
 
-MAX_LISTED = 10  # alerts listed in attributes
 
 
 def ipaws_device(entry_id: str) -> DeviceInfo:
@@ -57,7 +56,7 @@ class PublicAlertsSensor(_IpawsEntity, SensorEntity):
         latest = self._alerts[0] if self._alerts else {}
         return {
             "latest_headline": latest.get("headline") or latest.get("event"),
-            "alerts": self._alerts[:MAX_LISTED],
+            "alerts": self._alerts,
             "counties": self.coordinator.codes,
             "test_feed": self.coordinator.test_feed,
         }
@@ -90,5 +89,5 @@ class BuildingAlertBinarySensor(_IpawsEntity, BinarySensorEntity):
             "instruction": first.get("instruction"),
             "sender_name": first.get("sender_name"),
             "expires": first.get("expires"),
-            "alerts": here[:MAX_LISTED],
+            "alerts": here,
         }

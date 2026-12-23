@@ -256,25 +256,41 @@ def merge(
     home: tuple[float, float] | None,
     now: datetime,
     everything: bool = False,
+    ended: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Fold new feed alerts into `active` (by identifier). Returns the ones added.
 
-    Updates and cancels retire the alerts they reference; expired alerts are dropped.
+    Updates and cancels retire the alerts they reference; expired alerts are dropped quietly
+    (an expiry time is the issuer's estimate, not an all-clear). An added update carries the
+    alerts it replaced in "replaces". When `ended` is given, it collects the cancels of alerts
+    being tracked, and updates that no longer cover the area, each with the alerts it retired.
     With `everything` (the test feed), area filtering is skipped.
     """
     added = []
     for alert in sorted(incoming, key=lambda a: a["sent"] or now):
-        if alert["msg_type"].lower() in ("update", "cancel"):
+        kind = alert["msg_type"].lower()
+        retired = []
+        if kind in ("update", "cancel"):
             for ref in alert["references"]:
-                active.pop(ref, None)
+                if (old := active.pop(ref, None)) is not None:
+                    retired.append(old)
+        replaces = [{"identifier": r["identifier"], "event": r["event"], "headline": r["headline"]} for r in retired]
+        if kind == "cancel":
+            if retired and ended is not None:
+                ended.append({**alert, "replaces": replaces, "in_area": True})
+            continue
         if not relevant(alert) or alert["identifier"] in active:
             continue
         if alert["expires"] and alert["expires"] <= now:
             continue
         in_area, at_home = coverage(alert, codes, home)
         if not (in_area or everything):
+            if retired and ended is not None:
+                ended.append({**alert, "replaces": replaces, "in_area": False})
             continue
-        stored = {**alert, "in_area": in_area, "at_home": at_home, "distance_km": distance_km(alert, home)}
+        stored = {
+            **alert, "in_area": in_area, "at_home": at_home, "distance_km": distance_km(alert, home), "replaces": replaces,
+        }
         active[alert["identifier"]] = stored
         added.append(stored)
     for identifier in [i for i, a in active.items() if a["expires"] and a["expires"] <= now]:
@@ -295,12 +311,15 @@ def summary(alert: dict[str, Any]) -> dict[str, Any]:
         "certainty": alert["certainty"],
         "sender_name": alert["sender_name"],
         "area": "; ".join(a["description"] for a in alert["areas"] if a["description"]),
-        "at_building": alert["at_home"],
+        "at_building": bool(alert.get("at_home")),
         "distance_mi": None if alert.get("distance_km") is None else round(alert["distance_km"] * 0.621371, 2),
         "sent": alert["sent"].isoformat() if alert["sent"] else None,
         "expires": alert["expires"].isoformat() if alert["expires"] else None,
         "instruction": alert["instruction"],
         "description": alert["description"],
+        # Alert, Update or Cancel; an update or cancel lists the alerts it replaced.
+        "msg_type": alert.get("msg_type", ""),
+        "replaces": list(alert.get("replaces") or []),
     }
 
 

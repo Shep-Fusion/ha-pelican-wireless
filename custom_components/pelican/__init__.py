@@ -16,6 +16,7 @@ from homeassistant.helpers.event import async_call_later
 from .api import PelicanApi
 from .const import CONF_GROUPS, CONF_IPAWS, CONF_IPAWS_CODES, CONF_IPAWS_TEST, CONF_SITE, CONF_WEB, DOMAIN
 from .coordinator import PelicanCoordinator
+from .emergency import EmergencyManager
 from .entity import controller_device_info, remotes
 from .groups import GroupManager
 from .ipaws import parse_codes
@@ -46,7 +47,9 @@ def discovered(coordinator: Any) -> set[tuple[str, ...]]:
         found.update(("remote", serial, r["name"], r["type"]) for r in remotes(d))
     for serial, c in coordinator.controllers.items():
         found.add(("controller", serial))
-        found.update(("remote", serial, r["name"], r["type"]) for r in remotes(c))
+        # Pelican relabels the economizer's analog output when the economizer is switched off
+        # ("Economizer Output" / "Analog Output"): outputs don't make entities of their own.
+        found.update(("remote", serial, r["name"], r["type"]) for r in remotes(c) if "output" not in r["type"].lower())
     found.update(("device", serial) for serial in coordinator.devices)
     if coordinator.web is not None:
         web = coordinator.web.data or {}
@@ -78,6 +81,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = coordinator
     coordinator.groups = GroupManager(hass, entry, coordinator)
     coordinator.override = OverrideManager(hass, entry, coordinator)
+    coordinator.emergency = EmergencyManager(hass, entry, coordinator)
 
     # Rooftop units first, so each zone's device can name the unit that serves it.
     devices = dr.async_get(hass)
@@ -118,6 +122,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             devices.async_remove_device(device.id)
 
     await coordinator.override.async_start()
+    await coordinator.emergency.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_setup_services(hass)
     await coordinator.groups.async_start()

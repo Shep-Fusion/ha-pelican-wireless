@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import PelicanError
 from .const import DOMAIN
+from .emergency import activation_record, forward_decision
 from .export import ExportError, export_history
 from .history import MAX_ROWS_DEFAULT, MAX_ROWS_LIMIT, HistoryError, run_query
 from .schedule import ScheduleError, event_mismatches, event_values, fmt_time, parse_time
@@ -37,6 +38,8 @@ SERVICE_API_GET = "api_get"
 SERVICE_API_SET = "api_set"
 SERVICE_HISTORY_QUERY = "history_query"
 SERVICE_EXPORT_HISTORY = "export_history"
+SERVICE_ACTIVATE_EMERGENCY = "activate_emergency"
+SERVICE_CHECK_EMAIL = "check_emergency_email"
 INFLUXDB_DOMAIN = "influxdb"
 
 GET_EVENTS_SCHEMA = vol.Schema({vol.Optional("entity_id"): cv.entity_ids})
@@ -70,6 +73,16 @@ API_GET_SCHEMA = vol.Schema(
     }
 )
 
+ACTIVATE_EMERGENCY_SCHEMA = vol.Schema(
+    {
+        vol.Required("action"): vol.In(["shelter", "shutdown", "lock_keypads"]),
+        vol.Optional("source", default="manual"): cv.string,
+        vol.Optional("reason", default=""): cv.string,
+        vol.Optional("email_sender", default=""): cv.string,
+        vol.Optional("email_headers"): dict,
+    }
+)
+CHECK_EMAIL_SCHEMA = vol.Schema({vol.Required("sender"): cv.string, vol.Optional("headers"): dict})
 API_SET_SCHEMA = vol.Schema(
     {
         vol.Optional("site"): cv.string,
@@ -401,6 +414,48 @@ def async_setup_services(hass: HomeAssistant) -> None:
         except ExportError as err:
             raise HomeAssistantError(f"History export: {err}") from err
 
+    async def activate_emergency(call: ServiceCall) -> ServiceResponse:
+        """Turn on shelter in place, a shutdown of every rooftop unit (with shelter in place), or the
+        keypad lock, noting what asked for it. Only people turn these off again."""
+        activation = activation_record(
+            call.data["source"], call.data["reason"], call.data["email_sender"], call.data.get("email_headers")
+        )
+        coordinators = _coordinators(hass)
+        if not coordinators:
+            raise HomeAssistantError("No Pelican site is set up")
+        for coordinator in coordinators:
+            if call.data["action"] == "shelter":
+                await coordinator.override.async_set_shelter(True, activation)
+            elif call.data["action"] == "lock_keypads":
+                await coordinator.emergency.async_set("keypads", True, activation)
+            else:
+                for key in coordinator.emergency.shutdown_keys():
+                    await coordinator.emergency.async_set(key, True, activation)
+        _LOGGER.warning(
+            "Pelican emergency: %s requested by %s (%s)", call.data["action"], activation["source"], activation["reason"]
+        )
+        return {
+            "action": call.data["action"],
+            "email_forwarding": activation.get("email_key"),
+            "email_verified": activation.get("email_verified"),
+        }
+
+    async def check_emergency_email(call: ServiceCall) -> ServiceResponse:
+        """Whether an email may go to Slack: shelter in place is on, the email is from the sender
+        that turned it on, and Gmail verified that sender (DMARC pass)."""
+        for coordinator in _coordinators(hass):
+            forward, why = forward_decision(coordinator.override.shelter, call.data["sender"], call.data.get("headers"))
+            if forward:
+                return {"forward": True, "reason": why}
+        return {"forward": False, "reason": why if _coordinators(hass) else "no Pelican site is set up"}
+
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_ACTIVATE_EMERGENCY, activate_emergency, ACTIVATE_EMERGENCY_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_CHECK_EMAIL, check_emergency_email, CHECK_EMAIL_SCHEMA, supports_response=SupportsResponse.ONLY
+    )
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, get_events, GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY
     )
