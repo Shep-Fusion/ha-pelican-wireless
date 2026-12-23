@@ -189,6 +189,19 @@ class PelicanApi:
         )
 
 
+    async def set_controller(self, serial: str, values: dict[str, str | int]) -> None:
+        """Set attributes on one zone controller (the undocumented ZoneController object), by serial number."""
+        value = "".join(f"{k}:{v};" for k, v in values.items())
+        await self._request(
+            {
+                "request": "set",
+                "object": "ZoneController",
+                "selection": f"serialNo:{serial};",
+                "value": value,
+            }
+        )
+
+
 def _collect(item: ET.Element) -> dict[str, Any]:
     """Fields of one object; a repeated element (e.g. one <slaves> per remote device) becomes a list."""
     data: dict[str, Any] = {}

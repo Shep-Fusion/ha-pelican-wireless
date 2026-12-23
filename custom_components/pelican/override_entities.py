@@ -119,14 +119,25 @@ class OverrideStatusSensor(_OverrideEntity, SensorEntity):
         return {"at": last.get("at"), "settings": last.get("settings"), "refused": refused, "refused_serials": [k for k, v in errors.items() if isinstance(v, dict)]}
 
 
+def emergency_device_info(entry_id: str) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"emergency_{entry_id}")},
+        name="Emergency controls",
+        manufacturer="Pelican Wireless",
+        model="Shelter in place and shutdown (Home Assistant)",
+    )
+
+
 class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
-    """On: outside ventilation off on every thermostat (closes the outside air damper)."""
+    """On: outside ventilation off on every thermostat and the economizer off on every zone
+    controller (closes the outside air damper); the fans keep recirculating indoor air."""
 
     _attr_name = "Shelter in place (close outside air)"
     _attr_icon = "mdi:shield-home"
 
     def __init__(self, manager: OverrideManager) -> None:
         super().__init__(manager, "shelter")
+        self._attr_device_info = emergency_device_info(manager.entry.entry_id)
 
     @property
     def is_on(self) -> bool:
@@ -138,6 +149,8 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
         m = self._manager
         sh = m.shelter or {}
         report = m.zone_report()
+        econ = m.economizer_report()
+        activations = list(sh.get("activations") or [])
         return {
             "since": sh.get("since"),
             # True only on a fresh poll with every thermostat reporting outside ventilation off.
@@ -154,6 +167,19 @@ class ShelterInPlaceSwitch(_OverrideEntity, SwitchEntity):
             "not_restored_yet": sorted(m._name(s) for s in m.restore),
             "original_unknown": sorted(m._name(s) for s in m.unknown_originals),
             "storage_error_since": m.storage_error,
+            # Every thermostat that answers closed and every economizer off (offline thermostats aside).
+            "outside_air_closed": m.outside_air_closed(),
+            "economizer_off": econ["off"],
+            "economizer_on": econ["on"],
+            "economizer_unknown": econ["unknown"],
+            "economizer_refused": sorted((sh.get("economizer_failed") or {}).values()),
+            "economizer_not_restored_yet": sorted(m._controller_name(s) for s in m.restore_economizer),
+            # What turned it on, newest last: source (nws, fema, email, smoke, manual...), reason, email sender.
+            "source": activations[-1].get("source") if activations else None,
+            "reason": activations[-1].get("reason") if activations else None,
+            "activations": activations,
+            # Senders (a domain, or an exact address at a public mail provider) whose verified emails are forwarded.
+            "email_senders": list(sh.get("email_senders") or []),
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:

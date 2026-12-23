@@ -75,6 +75,22 @@ def remote_value(d: dict[str, Any], kind: str) -> float | None:
     return None
 
 
+def economizer_volts(c: dict[str, Any]) -> float | None:
+    """The economizer actuator signal of a zone controller. Pelican labels it "Economizer Output",
+    but "Analog Output" while the economizer is switched off: then the controller's only analog
+    output is read instead."""
+    value = remote_value(c, "Economizer")
+    if value is not None:
+        return value
+    outputs = [r for r in remotes(c) if r["type"].lower() == "analog output"]
+    if len(outputs) == 1:
+        try:
+            return float(outputs[0].get("value", ""))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def is_waiting(zone: dict[str, Any], run_status: str | None = None) -> bool:
     """A zone is waiting when the controller says so, or when its own run status is 'Waiting'."""
     waiting = str(zone.get("waitingStatus") or "None").lower() not in ("none", "")

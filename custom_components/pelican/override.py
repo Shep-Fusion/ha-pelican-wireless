@@ -5,7 +5,8 @@ thermostat. Nothing is booked: each thermostat's own schedule takes over again a
 set time, exactly as after a change at the wall.
 
 Shelter in place turns Outside Ventilation off on every thermostat (the same setting Pelican's
-own Shelter-in-Place uses), which closes the outside air damper. While it is on, Home Assistant
+own Shelter-in-Place uses) and the economizer off on every zone controller, which closes the
+outside air damper whatever the rooftop unit is doing (free cooling included). While it is on, Home Assistant
 turns it off again on any thermostat a schedule switches back on. Turning it off restores each
 thermostat's own earlier setting; a thermostat that refuses is retried after each poll
 until it takes its setting back, and shelter in place stays off meanwhile.
@@ -27,6 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import PelicanConnectionError, PelicanError
 from .const import DOMAIN
+from .emergency import add_activation
 from .schedule import ScheduleError, group_settings
 
 _LOGGER = logging.getLogger(__name__)
@@ -121,6 +123,8 @@ class OverrideManager:
         self.storage_error: str | None = None
         # When every thermostat last reported outside ventilation off on a fresh poll while sheltering.
         self.confirmed_at: str | None = None
+        # After shelter in place: zone controllers whose economizer is still to be switched back on.
+        self.restore_economizer: dict[str, str] = {}
         self.busy = False
         self._lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
@@ -149,6 +153,8 @@ class OverrideManager:
             self.shelter.setdefault("previous", {})
             self.shelter.setdefault("unknown", [])
             self.shelter.setdefault("closing", [])
+            self.shelter.setdefault("economizer", {})
+            self.shelter.setdefault("economizer_failed", {})
             if not isinstance(self.shelter.get("failed"), dict):
                 # Saved before v0.5.6, which recorded an unknown setting as "On": an "On" there may
                 # be a guess, so it isn't restored; it's reported for someone to check instead.
@@ -159,6 +165,7 @@ class OverrideManager:
                 self.shelter["unknown"] = sorted(set(self.shelter["unknown"]) | set(guessed))
         self.restore = dict(stored.get("restore") or {})
         self.unknown_originals = list(stored.get("unknown_originals") or [])
+        self.restore_economizer = dict(stored.get("restore_economizer") or {})
         self.entry.async_on_unload(self.coordinator.async_add_listener(self._after_poll))
 
     def _stored(self) -> dict[str, Any]:
@@ -168,6 +175,7 @@ class OverrideManager:
             "shelter": self.shelter,
             "restore": self.restore,
             "unknown_originals": self.unknown_originals,
+            "restore_economizer": self.restore_economizer,
         }
 
     async def _save(self, verify: bool = False) -> None:
@@ -280,7 +288,28 @@ class OverrideManager:
         if sh is None or sh.get("failed") or sh.get("closing"):
             return False
         report = self.zone_report()
-        return bool(report["fresh"] and report["closed"] and not (report["open"] or report["unknown"] or report["unreachable"]))
+        econ = self.economizer_report()
+        return bool(
+            report["fresh"] and report["closed"] and not (report["open"] or report["unknown"] or report["unreachable"])
+            and not (econ["on"] or econ["unknown"] or sh.get("economizer_failed"))
+        )
+
+    def outside_air_closed(self) -> bool:
+        """Shelter in place is on, and on a fresh poll every thermostat that answers has outside
+        ventilation off and every zone controller has its economizer off, with nothing refused or
+        still being closed. Unlike confirmed(), a thermostat that is offline (and so can't open
+        anything) doesn't hold this back."""
+        sh = self.shelter
+        if sh is None or sh.get("failed") or sh.get("economizer_failed"):
+            return False
+        if sh.get("closing") and set(sh["closing"]) - set(sh.get("tried_unreachable", [])):
+            return False
+        report = self.zone_report()
+        econ = self.economizer_report()
+        return bool(
+            report["fresh"] and report["closed"] and not (report["open"] or report["unknown"])
+            and not (econ["on"] or econ["unknown"])
+        )
 
     def _name(self, serial: str) -> str:
         return display_name((self.coordinator.data or {}).get(serial), serial)
@@ -306,10 +335,10 @@ class OverrideManager:
         sh["unknown"] = sorted(unknown)
         return added
 
-    async def async_set_shelter(self, on: bool) -> None:
+    async def async_set_shelter(self, on: bool, activation: dict[str, Any] | None = None) -> None:
         async with self._lock:
             if on:
-                await self._shelter_on()
+                await self._shelter_on(activation)
             elif self.shelter is not None:
                 await self._shelter_off()
         self.coordinator.boost()
@@ -356,14 +385,16 @@ class OverrideManager:
             await self._save(verify=True)
         return accepted
 
-    async def _shelter_on(self) -> None:
+    async def _shelter_on(self, activation: dict[str, Any] | None = None) -> None:
         data = dict(self.coordinator.data or {})
         if self.shelter is None:
             self.shelter = {
                 "since": dt_util.now().isoformat(timespec="seconds"),
                 "previous": {}, "unknown": [], "failed": {}, "closing": [],
+                "economizer": {}, "economizer_failed": {},
             }
             self.confirmed_at = None
+        add_activation(self.shelter, activation)
         self._record_originals(list(data))
         self.unknown_originals = []  # from an earlier shelter; this one notes its own
         # Restores still pending for thermostats this poll left out are originals too.
@@ -373,6 +404,7 @@ class OverrideManager:
         self.shelter["failed"] = {}
         self.shelter["tried_unreachable"] = []
         await self._close(list(data))
+        await self._close_economizers(list(self._controllers()))
         if not data:
             _LOGGER.error("Pelican shelter in place ON, but no thermostats were in the last poll: nothing was closed yet")
         _LOGGER.warning(
@@ -385,11 +417,15 @@ class OverrideManager:
         # air again everywhere. What's left to restore is saved first and retried after each poll.
         sh = self.shelter or {}
         self.restore = {**self.restore, **sh.get("previous", {})}
+        self.restore_economizer = {
+            **self.restore_economizer, **{s: v for s, v in (sh.get("economizer") or {}).items() if v == "On"}
+        }
         self.unknown_originals = sorted(set(self.unknown_originals) | set(sh.get("unknown", [])))
         self.shelter = None
         self.confirmed_at = None
         await self._save(verify=True)
         failed = await self._restore_ventilation()
+        failed += await self._restore_economizers()
         if failed:
             _LOGGER.warning(
                 "Pelican shelter in place OFF; ventilation not restored yet on %s, retrying after each poll",
@@ -402,6 +438,75 @@ class OverrideManager:
                 "Pelican shelter in place: the earlier ventilation setting of %s was unknown, so it was left off; check it",
                 ", ".join(self._name(s) for s in self.unknown_originals),
             )
+
+    # -- the economizer (outside air damper on each zone controller) -------------------------
+
+    def _controllers(self) -> dict[str, dict[str, Any]]:
+        controllers = getattr(self.coordinator, "controllers", None)
+        return controllers if isinstance(controllers, dict) else {}
+
+    def _controller_name(self, serial: str) -> str:
+        return display_name(self._controllers().get(serial), serial)
+
+    def economizer_report(self) -> dict[str, list[str]]:
+        """Each zone controller's economizer setting as last polled (names)."""
+        out: dict[str, list[str]] = {"off": [], "on": [], "unknown": []}
+        for serial, c in self._controllers().items():
+            value = text(c.get("economizer")).lower()
+            out["off" if value == "off" else "on" if value == "on" else "unknown"].append(self._controller_name(serial))
+        return {k: sorted(v) for k, v in out.items()}
+
+    async def _close_economizers(self, serials: list[str]) -> int:
+        """Switch the economizer off on each zone controller, its earlier setting saved first."""
+        sh = self.shelter
+        assert sh is not None
+        previous = sh.setdefault("economizer", {})
+        failed = sh.setdefault("economizer_failed", {})
+        controllers = self._controllers()
+        for serial in serials:
+            if serial not in previous:
+                if serial in self.restore_economizer:
+                    previous[serial] = self.restore_economizer.pop(serial)
+                else:
+                    value = text((controllers.get(serial) or {}).get("economizer"))
+                    previous[serial] = value if value in ("On", "Off") else ""
+        await self._save(verify=True)
+        accepted = 0
+        try:
+            for serial in serials:
+                try:
+                    await self.coordinator.api.set_controller(serial, {"economizer": "Off"})
+                except PelicanConnectionError as err:
+                    _LOGGER.warning("Shelter in place: Pelican didn't answer closing the economizer (%s); retrying", err)
+                    break
+                except PelicanError as err:
+                    failed[serial] = self._controller_name(serial)
+                    _LOGGER.error("Shelter in place: couldn't switch the economizer off at %s: %s", self._controller_name(serial), err)
+                    continue
+                failed.pop(serial, None)
+                accepted += 1
+        finally:
+            await self._save(verify=True)
+        return accepted
+
+    async def _restore_economizers(self) -> list[str]:
+        """Switch back on the economizers that were on before shelter in place; names of those that refused."""
+        left: list[str] = []
+        try:
+            for serial, value in list(self.restore_economizer.items()):
+                try:
+                    await self.coordinator.api.set_controller(serial, {"economizer": value})
+                except PelicanConnectionError:
+                    left += [self._controller_name(s) for s in self.restore_economizer]
+                    break
+                except PelicanError as err:
+                    left.append(self._controller_name(serial))
+                    _LOGGER.debug("Shelter in place: couldn't restore the economizer at %s yet: %s", serial, err)
+                    continue
+                self.restore_economizer.pop(serial, None)
+        finally:
+            await self._save(verify=True)
+        return left
 
     async def _restore_ventilation(self) -> list[str]:
         """Give each thermostat in self.restore its earlier setting; names of those that refused. Saves progress."""
@@ -425,9 +530,9 @@ class OverrideManager:
 
     async def _retry_restore(self) -> None:
         async with self._lock:
-            if self.shelter is not None or not self.restore:
+            if self.shelter is not None or not (self.restore or self.restore_economizer):
                 return
-            if not await self._restore_ventilation():
+            if not (await self._restore_ventilation() + await self._restore_economizers()):
                 _LOGGER.info("Shelter in place: outside ventilation restored on every thermostat")
         self._notify()
         self._update_notice()
@@ -447,7 +552,7 @@ class OverrideManager:
         if self._lock.locked() or not getattr(self.coordinator, "last_update_success", True):
             return  # nothing to act on after a failed poll: its readings are old
         if self.shelter is None:
-            if self.restore:
+            if self.restore or self.restore_economizer:
                 self.entry.async_create_background_task(self.hass, self._retry_restore(), f"{DOMAIN} shelter restore")
             return
         data = self.coordinator.data or {}
@@ -468,15 +573,25 @@ class OverrideManager:
                 or (s not in sh.get("previous", {}) and s not in sh.get("unknown", []))
             )
         ]
-        if todo:
-            self.entry.async_create_background_task(self.hass, self._reclose(todo), f"{DOMAIN} shelter")
+        controllers = self._controllers()
+        econ = [
+            s for s, c in controllers.items()
+            if text(c.get("economizer")).lower() == "on" or s in sh.get("economizer_failed", {})
+            or s not in sh.get("economizer", {})
+        ]
+        if todo or econ:
+            self.entry.async_create_background_task(self.hass, self._reclose(todo, econ), f"{DOMAIN} shelter")
 
-    async def _reclose(self, serials: list[str]) -> None:
+    async def _reclose(self, serials: list[str], economizers: list[str] | None = None) -> None:
         async with self._lock:
             if self.shelter is None:
                 return
-            self._record_originals(serials)  # saved by _close before any write
-            accepted = await self._close(serials)
+            accepted = 0
+            if serials:
+                self._record_originals(serials)  # saved by _close before any write
+                accepted = await self._close(serials)
+            if economizers:
+                accepted += await self._close_economizers(economizers)
         if accepted:
             self.coordinator.boost()
         self._notify()
@@ -500,7 +615,10 @@ class OverrideManager:
             not_reached = (
                 [self._name(s) for s in self.shelter.get("closing", [])] if self.shelter.get("not_reached") else []
             )
+            econ = self.economizer_report()
             for label, names in (
+                ("Economizer still on", econ["on"]),
+                ("Economizer refused to switch off", sorted((self.shelter.get("economizer_failed") or {}).values())),
                 ("Not reached yet (Pelican didn't answer; retried after the next good poll)", not_reached),
                 ("Outside air still open", report["open"]),
                 ("Refused to close", refused),
@@ -512,6 +630,11 @@ class OverrideManager:
             return "Shelter in place: not confirmed everywhere", lines
         if self.restore:
             lines.append(f"- **Not restored yet (retrying):** {', '.join(sorted(self._name(s) for s in self.restore))}")
+        if self.restore_economizer:
+            lines.append(
+                "- **Economizer not switched back on yet (retrying):** "
+                + ", ".join(sorted(self._controller_name(s) for s in self.restore_economizer))
+            )
         if self.unknown_originals:
             lines.append(
                 "- **Earlier setting unknown, left off; check these:** "

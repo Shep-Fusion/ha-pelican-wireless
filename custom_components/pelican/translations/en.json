@@ -183,6 +183,46 @@
           "description": "Last day to export (default: today). At most 62 days per export."
         }
       }
+    },
+    "activate_emergency": {
+      "name": "Activate emergency control",
+      "description": "Turn on shelter in place, a shutdown of every rooftop unit's zones (with shelter in place), or the keypad lock, noting what asked for it. Only a person turns these off, with the switches on the Emergency controls device.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "shelter (close outside air), shutdown (every zone off with its schedule off, plus shelter in place) or lock_keypads."
+        },
+        "source": {
+          "name": "Source",
+          "description": "What asked for it, e.g. nws, fema, email, smoke or manual."
+        },
+        "reason": {
+          "name": "Reason",
+          "description": "Shown on the switches and in messages, e.g. the alert's headline."
+        },
+        "email_sender": {
+          "name": "Email sender",
+          "description": "When an email asked for it: its sender. If Gmail verified the sender (DMARC pass), later emails from the same sender can be forwarded while shelter in place is on."
+        },
+        "email_headers": {
+          "name": "Email headers",
+          "description": "The email's headers (the IMAP event's headers), used to check the sender."
+        }
+      }
+    },
+    "check_emergency_email": {
+      "name": "Check an email for forwarding",
+      "description": "Whether an email may be forwarded during shelter in place: only verified emails from the sender whose email turned shelter in place on. Returns forward (true/false) and the reason.",
+      "fields": {
+        "sender": {
+          "name": "Sender",
+          "description": "The email's sender, e.g. Name <alerts@example.org>."
+        },
+        "headers": {
+          "name": "Headers",
+          "description": "The email's headers (the IMAP event's headers)."
+        }
+      }
     }
   },
   "options": {

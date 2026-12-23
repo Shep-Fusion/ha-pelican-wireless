@@ -164,6 +164,8 @@ CONF_IPAWS_CODES = "public_alert_counties"  # SAME county codes, e.g. "048201"
 CONF_IPAWS_TEST = "public_alert_test_feed"  # use FEMA's test feed instead of the live one
 IPAWS_POLL_SECONDS = 120  # FEMA asks for no more than one request every two minutes
 EVENT_PUBLIC_ALERT = "pelican_public_alert"
+# A tracked alert cancelled by its issuer, or updated so it no longer covers the area.
+EVENT_PUBLIC_ALERT_ENDED = "pelican_public_alert_ended"
 PELICAN_SCHEDULE_PREFIX = "HA "  # Pelican shared schedule for a group: "HA <group name>"
 GROUP_CHECK_MINUTES = 10  # how often to look for schedule helper edits (cheap: local reads only)
 SYSTEM_CHOICES = ["Auto", "Heat", "Cool", "Off"]

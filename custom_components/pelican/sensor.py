@@ -22,6 +22,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, ECONOMIZER_MAX_V, ECONOMIZER_MIN_V
 from .coordinator import PelicanCoordinator
 from .group_entities import GroupStatusSensor
+from .emergency_entities import emergency_entities
 from .override_entities import override_entities
 from .ipaws_entities import PublicAlertsSensor
 from .web_entities import web_sensors
@@ -33,6 +34,7 @@ from .entity import (
     friendly_run_status,
     is_waiting,
     parse_uptime,
+    economizer_volts,
     remote_value,
     remotes,
     text,
@@ -82,6 +84,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         if any("damper" in r["type"].lower() for r in remotes(d)):
             entities.append(PelicanDamperStatusSensor(coordinator, serial))
     entities += override_entities(coordinator.override, "sensor")
+    entities += emergency_entities(coordinator.emergency, coordinator.override, "sensor")
     entities += [GroupStatusSensor(coordinator.groups, g) for g in coordinator.groups.groups]
     for serial, c in coordinator.controllers.items():
         entities += _controller_entities(coordinator, serial, c)
@@ -116,7 +119,7 @@ def _controller_entities(coordinator: PelicanCoordinator, serial: str, c: dict[s
             entities.append(ControllerDeltaSensor(coordinator, serial))
         if "pressure" in types:
             entities.append(ControllerPressureSensor(coordinator, serial))
-        if "economizer" in types:
+        if "economizer" in types or "analog output" in types:
             entities.append(ControllerEconomizerSensor(coordinator, serial))
     except Exception:  # noqa: BLE001
         _LOGGER.warning("Pelican: skipped the sensors of zone controller %s, its data was not as expected", serial, exc_info=True)
@@ -465,7 +468,7 @@ class ControllerEconomizerSensor(PelicanControllerEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        volts = remote_value(self._c, "Economizer")
+        volts = economizer_volts(self._c)
         if volts is None:
             return None
         pct = (volts - ECONOMIZER_MIN_V) / (ECONOMIZER_MAX_V - ECONOMIZER_MIN_V) * 100
@@ -473,7 +476,7 @@ class ControllerEconomizerSensor(PelicanControllerEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"volts": remote_value(self._c, "Economizer"), "enabled": self._c.get("economizer")}
+        return {"volts": economizer_volts(self._c), "enabled": self._c.get("economizer")}
 
 
 # ---------------------------------------------------------------- every device

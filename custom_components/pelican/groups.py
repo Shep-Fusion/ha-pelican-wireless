@@ -202,6 +202,12 @@ class GroupManager:
 
         name = pelican_schedule_name(group)
         members = self._members(group)
+        emergency = getattr(self.coordinator, "emergency", None)
+        if emergency is not None:
+            # A shutdown holds these thermostats off with their schedule off: leave them alone
+            # until it ends (pushing the schedule would switch it back on).
+            held = emergency.held_serials()
+            members = [s for s in members if s not in held]
         prev = self.pushed.get(gid) or {}
         same_schedule = prev.get("pelican") == name
         data = self.coordinator.data or {}

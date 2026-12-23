@@ -228,3 +228,43 @@ def test_summary_reports_miles():
     s = ipaws.summary(active["N"])
     assert s["at_building"] is False and s["distance_mi"] == pytest.approx(2.65, abs=0.05)
     assert ipaws.summary({**active["N"], "distance_km": None})["distance_mi"] is None
+
+
+def test_merge_reports_updates_and_cancels_once():
+    active: dict = {}
+    ipaws.merge(active, ipaws.parse_alerts(feed(cap("A", polygon=SQUARE), cap("B", polygon=SQUARE))), [], HOME, NOW)
+    later = NOW + timedelta(minutes=2)
+    newer = ipaws.parse_alerts(
+        feed(
+            cap("A2", msg_type="Update", polygon=SQUARE, references="test@example.org,A,2030-03-01T17:55:00+00:00", sent=later),
+            cap("BX", msg_type="Cancel", polygon=SQUARE, references="test@example.org,B,2030-03-01T17:55:00+00:00", sent=later),
+        )
+    )
+    ended: list = []
+    added = ipaws.merge(active, newer, [], HOME, later, ended=ended)
+    assert ipaws.summary(added[0])["msg_type"] == "Update"
+    assert [r["identifier"] for r in added[0]["replaces"]] == ["A"]
+    assert [(e["identifier"], e["msg_type"], [r["identifier"] for r in e["replaces"]]) for e in ended] == [("BX", "Cancel", ["B"])]
+    assert ipaws.summary(ended[0])["at_building"] is False  # a cancel has no area check of its own
+    # Seen again in the next poll's overlap: nothing new, nothing ended twice.
+    ended2: list = []
+    assert ipaws.merge(active, newer, [], HOME, later, ended=ended2) == [] and ended2 == []
+
+
+def test_merge_update_leaving_the_area_is_reported():
+    active: dict = {}
+    ipaws.merge(active, ipaws.parse_alerts(feed(cap("A", polygon=SQUARE))), [], HOME, NOW)
+    moved = ipaws.parse_alerts(
+        feed(cap("A2", msg_type="Update", polygon=FAR_SQUARE, references="test@example.org,A,2030-03-01T17:55:00+00:00"))
+    )
+    ended: list = []
+    assert ipaws.merge(active, moved, [], HOME, NOW, ended=ended) == []
+    assert [(e["identifier"], e["in_area"]) for e in ended] == [("A2", False)]
+
+
+def test_expiry_is_never_reported():
+    active: dict = {}
+    ipaws.merge(active, ipaws.parse_alerts(feed(cap("A", polygon=SQUARE))), [], HOME, NOW)
+    ended: list = []
+    ipaws.merge(active, [], [], HOME, NOW + timedelta(hours=2), ended=ended)
+    assert active == {} and ended == []
