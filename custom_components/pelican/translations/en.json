@@ -216,7 +216,7 @@
       "fields": {
         "sender": {
           "name": "Sender",
-          "description": "The email's sender, e.g. Name <alerts@example.org>."
+          "description": "The email's sender, for example alerts@example.org."
         },
         "headers": {
           "name": "Headers",
