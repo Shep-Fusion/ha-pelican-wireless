@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -58,6 +59,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     entities: list[SensorEntity] = []
     for serial, d in coordinator.data.items():
         entities += [
+            PelicanTemperatureSensor(coordinator, serial),
             PelicanRunStatusSensor(coordinator, serial),
             PelicanTextSensor(coordinator, serial, "setBy", "Set by", "mdi:account-arrow-right"),
             PelicanTextSensor(coordinator, serial, "status", "Occupancy", "mdi:account-group"),
@@ -128,6 +130,31 @@ def _controller_entities(coordinator: PelicanCoordinator, serial: str, c: dict[s
 
 
 # ---------------------------------------------------------------- zones
+
+
+class PelicanTemperatureSensor(PelicanEntity, SensorEntity):
+    """The room temperature to 0.1°, as Pelican reports it.
+
+    Home Assistant rounds a climate entity's current temperature to whole °F, so history built
+    from it (InfluxDB, long-term statistics) loses the tenths. A sensor's value is kept as is.
+    """
+
+    _attr_name = "Temperature"
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator: PelicanCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "temperature")
+
+    @property
+    def native_value(self) -> float | None:
+        try:
+            value = float(self._d.get("temperature"))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
 
 
 class PelicanTextSensor(PelicanEntity, SensorEntity):
