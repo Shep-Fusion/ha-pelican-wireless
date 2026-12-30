@@ -1,4 +1,4 @@
-"""Services: one-time Pelican events (create, list, delete), read-only API requests, history queries and exports.
+"""Services: one-time Pelican events (create, list, delete), read-only API requests, and history queries, exports and imports.
 
 Pelican's API can write a thermostat's recurring schedule but not read it back, so Home
 Assistant manages comfort periods as one-time events instead: Pelican stores and runs
@@ -27,6 +27,7 @@ from .const import DOMAIN
 from .emergency import activation_record, forward_decision
 from .export import ExportError, export_history
 from .history import MAX_ROWS_DEFAULT, MAX_ROWS_LIMIT, HistoryError, run_query
+from .history_import import Target, import_history
 from .schedule import ScheduleError, event_mismatches, event_values, fmt_time, parse_time
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ SERVICE_API_GET = "api_get"
 SERVICE_API_SET = "api_set"
 SERVICE_HISTORY_QUERY = "history_query"
 SERVICE_EXPORT_HISTORY = "export_history"
+SERVICE_IMPORT_HISTORY = "import_history"
 SERVICE_ACTIVATE_EMERGENCY = "activate_emergency"
 SERVICE_CHECK_EMAIL = "check_emergency_email"
 INFLUXDB_DOMAIN = "influxdb"
@@ -109,7 +111,7 @@ def _influx_connection(hass: HomeAssistant) -> dict[str, Any]:
     v1 = [e for e in entries if str(e.data.get("api_version", "1")) == "1"]
     if not v1:
         if entries:
-            raise ServiceValidationError("history_query supports InfluxDB v1 only")
+            raise ServiceValidationError("Only InfluxDB v1 is supported")
         raise ServiceValidationError("Set up the InfluxDB integration first")
     return dict(v1[0].data)
 
@@ -414,6 +416,34 @@ def async_setup_services(hass: HomeAssistant) -> None:
         except ExportError as err:
             raise HomeAssistantError(f"History export: {err}") from err
 
+    async def import_history_call(call: ServiceCall) -> ServiceResponse:
+        api = _api(hass, call.data.get("site"))
+        registry = er.async_get(hass)
+
+        def target_for(serial: str, name: str) -> Target:
+            """The zone's own entities, found by serial number, so renamed ones are followed."""
+            climate = registry.async_get_entity_id("climate", DOMAIN, f"pelican_{serial}")
+            sensor = registry.async_get_entity_id("sensor", DOMAIN, f"pelican_{serial}_temperature")
+            state = hass.states.get(sensor) if sensor else None
+            return Target(
+                climate.split(".", 1)[1] if climate else re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_"),
+                sensor.split(".", 1)[1] if sensor else None,
+                (state.attributes.get("unit_of_measurement") if state else None) or "°F",
+            )
+
+        try:
+            return await import_history(
+                api,
+                async_get_clientsession(hass),
+                _influx_connection(hass),
+                call.data["start"],
+                call.data.get("end") or dt_util.now().date(),
+                dt_util.get_default_time_zone(),
+                target_for,
+            )
+        except (ExportError, HistoryError) as err:
+            raise HomeAssistantError(f"History import: {err}") from err
+
     async def activate_emergency(call: ServiceCall) -> ServiceResponse:
         """Turn on shelter in place, a shutdown of every rooftop unit (with shelter in place), or the
         keypad lock, noting what asked for it. Only people turn these off again."""
@@ -474,6 +504,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_EXPORT_HISTORY, export_history_call, EXPORT_HISTORY_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_IMPORT_HISTORY, import_history_call, EXPORT_HISTORY_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_admin_service(

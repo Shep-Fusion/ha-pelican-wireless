@@ -184,6 +184,24 @@
         }
       }
     },
+    "import_history": {
+      "name": "Import thermostat history into InfluxDB",
+      "description": "Copies every thermostat's history from Pelican for a date range into the InfluxDB v1 database Home Assistant records to: the room temperature into each zone's Temperature sensor series, and every reading in full into the pelican_history measurement. Safe to repeat.",
+      "fields": {
+        "site": {
+          "name": "Site",
+          "description": "The Pelican site, when more than one is set up."
+        },
+        "start": {
+          "name": "Start date",
+          "description": "First day to import. Pelican keeps about four weeks."
+        },
+        "end": {
+          "name": "End date",
+          "description": "Last day to import (default: today). At most 62 days per import."
+        }
+      }
+    },
     "activate_emergency": {
       "name": "Activate emergency control",
       "description": "Turn on shelter in place, a shutdown of every rooftop unit's zones (with shelter in place), or the keypad lock, noting what asked for it. Only a person turns these off, with the switches on the Emergency controls device.",

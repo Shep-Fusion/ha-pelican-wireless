@@ -150,6 +150,19 @@ export_history:
     end:
       selector:
         date:
+import_history:
+  fields:
+    site:
+      example: mysite
+      selector:
+        text:
+    start:
+      required: true
+      selector:
+        date:
+    end:
+      selector:
+        date:
 activate_emergency:
   fields:
     action:
