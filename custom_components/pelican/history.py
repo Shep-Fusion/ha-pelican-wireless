@@ -100,6 +100,14 @@ def base_url(conn: dict[str, Any]) -> str:
     return f"{scheme}://{host}:{port}{path}"
 
 
+def auth_headers(conn: dict[str, Any]) -> dict[str, str]:
+    """The login the InfluxDB integration was set up with, if any."""
+    if not conn.get("username"):
+        return {}
+    token = base64.b64encode(f"{conn['username']}:{conn.get('password') or ''}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
 async def run_query(
     session: aiohttp.ClientSession,
     conn: dict[str, Any],
@@ -113,10 +121,7 @@ async def run_query(
     params = {"q": text}
     if db:
         params["db"] = db
-    headers = {}
-    if conn.get("username"):
-        token = base64.b64encode(f"{conn['username']}:{conn.get('password') or ''}".encode()).decode()
-        headers["Authorization"] = f"Basic {token}"
+    headers = auth_headers(conn)
     ssl: Any = None if conn.get("verify_ssl", True) else False
     try:
         async with session.get(

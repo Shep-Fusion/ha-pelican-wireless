@@ -115,3 +115,20 @@ data:
   start: "2026-01-01"
   end: "2026-01-14"   # optional, default today
 ```
+
+### Importing it into InfluxDB
+
+`pelican.import_history` (administrators only) copies the same history into the InfluxDB v1 database Home Assistant records to, for example to fill in days from before the **Temperature** sensors existed. Pelican keeps about four weeks. It writes:
+
+- the room temperature into each zone's Temperature sensor series (`"°F"`, `<zone>_temperature`), so that series starts earlier;
+- every reading in full into the `pelican_history` measurement, tagged with `entity_id` (the zone, e.g. `front_office`) and `zone` (its name in Pelican): `temperature`, `run_status`, `system`, `heat_setting`, `cool_setting`, `fan`, `set_by` and `occupancy`.
+
+Importing the same days again overwrites them instead of adding duplicates, and nothing is deleted. Pelican's times are read in Home Assistant's time zone. Each day takes a few seconds; import long ranges a week or so at a time.
+
+```yaml
+action: pelican.import_history
+data:
+  start: "2026-01-01"
+  end: "2026-01-07"   # optional, default today
+```
+
